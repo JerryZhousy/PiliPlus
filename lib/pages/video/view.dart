@@ -1182,7 +1182,9 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
               ImageUtils.downloadImg([videoDetailController.cover.value]),
           child: const Text('保存封面'),
         ),
-      if (!videoDetailController.isFileSource && videoDetailController.isUgc)
+      if ((!videoDetailController.isFileSource && videoDetailController.isUgc) ||
+          (videoDetailController.isFileSource &&
+              videoDetailController.entry.mediaType != 1))
         PopupMenuItem(
           onTap: videoDetailController.toAudioPage,
           child: const Text('听音频'),

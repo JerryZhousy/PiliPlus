@@ -68,6 +68,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
   late final cidSet = widget.cidSet;
   VideoQuality _quality = VideoQuality.fromCode(Pref.defaultVideoQa);
   AudioQuality _audioQuality = AudioQuality.fromCode(Pref.defaultAudioQa);
+  bool _audioOnly = false;
 
   late ColorScheme colorScheme;
 
@@ -118,28 +119,32 @@ class _DownloadPanelState extends State<DownloadPanel> {
       child: Row(
         children: [
           Expanded(
-            child: Row(
+            child: Wrap(
               spacing: 12,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text('画质', style: textStyle),
-                Builder(
-                  builder: (context) => PopupMenuButton<VideoQuality>(
-                    initialValue: _quality,
-                    onSelected: (value) {
-                      _quality = value;
-                      (context as Element).markNeedsBuild();
-                    },
-                    itemBuilder: (context) => VideoQuality.values
-                        .map(
-                          (e) => PopupMenuItem(
-                            value: e,
-                            child: Text(e.desc),
-                          ),
-                        )
-                        .toList(),
-                    child: _buildPopupMenuChild(_quality.desc),
+                if (!_audioOnly) ...[
+                  Text('画质', style: textStyle),
+                  Builder(
+                    builder: (context) => PopupMenuButton<VideoQuality>(
+                      initialValue: _quality,
+                      onSelected: (value) {
+                        _quality = value;
+                        (context as Element).markNeedsBuild();
+                      },
+                      itemBuilder: (context) => VideoQuality.values
+                          .map(
+                            (e) => PopupMenuItem(
+                              value: e,
+                              child: Text(e.desc),
+                            ),
+                          )
+                          .toList(),
+                      child: _buildPopupMenuChild(_quality.desc),
+                    ),
                   ),
-                ),
+                ],
                 Text('音质', style: textStyle),
                 Builder(
                   builder: (context) => PopupMenuButton<AudioQuality>(
@@ -157,6 +162,32 @@ class _DownloadPanelState extends State<DownloadPanel> {
                         )
                         .toList(),
                     child: _buildPopupMenuChild(_audioQuality.desc),
+                  ),
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () => setState(() => _audioOnly = !_audioOnly),
+                  icon: Icon(
+                    _audioOnly
+                        ? Icons.check_box
+                        : Icons.check_box_outline_blank,
+                    size: 16,
+                    color: _audioOnly
+                        ? colorScheme.primary
+                        : colorScheme.onSurfaceVariant,
+                  ),
+                  label: Text(
+                    '仅下载音频',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: _audioOnly
+                          ? colorScheme.primary
+                          : colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ],
@@ -346,6 +377,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
             videoArc: parent,
             videoQuality: _quality,
             audioQuality: _audioQuality,
+            audioOnly: _audioOnly,
             seasonInfo: widget.videoDetail?.seasonInfo(indexInSeason),
           );
           break;
@@ -356,6 +388,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
             videoArc: episode,
             videoQuality: _quality,
             audioQuality: _audioQuality,
+            audioOnly: _audioOnly,
             seasonInfo: widget.videoDetail?.seasonInfo(indexInSeason),
           );
           break;
@@ -366,6 +399,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
             episode: episode,
             quality: _quality,
             audioQuality: _audioQuality,
+            audioOnly: _audioOnly,
           );
           break;
       }

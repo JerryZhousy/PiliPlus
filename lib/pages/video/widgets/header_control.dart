@@ -567,7 +567,9 @@ class HeaderControlState extends State<HeaderControl>
                       ),
                       if ((isFileSource &&
                               !(plPlayerController.dataSource as FileSource)
-                                  .isMp4) ||
+                                  .isMp4 &&
+                              !(plPlayerController.dataSource as FileSource)
+                                  .audioOnly) ||
                           (!isFileSource &&
                               videoDetailCtr.audioUrl?.isNotEmpty == true))
                         Obx(
@@ -1748,6 +1750,23 @@ class HeaderControlState extends State<HeaderControl>
                       ),
                     );
                   }),
+                if (isFileSource &&
+                    !isFSOrPip &&
+                    videoDetailCtr.entry.mediaType != 1)
+                  SizedBox(
+                    width: btnWidth,
+                    height: btnHeight,
+                    child: IconButton(
+                      tooltip: '听音频',
+                      style: btnStyle,
+                      onPressed: videoDetailCtr.toAudioPage,
+                      icon: const Icon(
+                        Icons.headphones_outlined,
+                        size: 19,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
                 if (!isFileSource) ...[
                   if (!isFSOrPip) ...[
                     if (videoDetailCtr.isUgc)

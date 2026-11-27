@@ -77,6 +77,7 @@ import 'package:get/get.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart' hide Subtitle;
+import 'package:path/path.dart' as path;
 
 typedef SubtitleData = ({bool isData, String id});
 
@@ -774,6 +775,7 @@ class VideoDetailController extends GetxController
               typeTag: entry.typeTag!,
               isMp4: entry.mediaType == 1,
               hasDashAudio: entry.hasDashAudio,
+              audioOnly: entry.audioOnly,
             )
           : NetworkSource(
               videoSource: videoUrl!,
@@ -1488,6 +1490,34 @@ class VideoDetailController extends GetxController
     int? id;
     int? extraId;
     PlaylistSource from = PlaylistSource.UP_ARCHIVE;
+    if (isFileSource) {
+      if (entry.mediaType == 1 || entry.typeTag == null) {
+        SmartDialog.showToast('当前缓存格式不支持音频播放');
+        return;
+      }
+      final audioFile = path.join(
+        entry.entryDirPath,
+        entry.typeTag!,
+        PathUtils.audioNameType2,
+      );
+      AudioPage.toAudioPage(
+        isLocal: true,
+        itemType: 1,
+        oid: aid,
+        subId: [cid.value],
+        from: from,
+        heroTag: _autoPlay.value ? heroTag : null,
+        start: playedTime,
+        audioUrl: Uri.file(audioFile).toString(),
+        localTitle: entry.showTitle,
+        localCover: entry.cover,
+        localOid: aid,
+        localCid: cid.value,
+        localDuration: entry.totalTimeMilli,
+        localOwnerName: entry.ownerName,
+      );
+      return;
+    }
     if (isPlayAll) {
       id = args['mediaId'];
       extraId = sourceType.extraId;

@@ -1,3 +1,4 @@
+import 'dart:io' show File;
 import 'dart:math' show min;
 
 import 'package:PiliPlus/common/assets.dart';
@@ -58,6 +59,13 @@ class AudioPage extends StatefulWidget {
     Duration? start,
     String? audioUrl,
     int? extraId,
+    bool isLocal = false,
+    String? localTitle,
+    String? localCover,
+    int? localOid,
+    int? localCid,
+    int? localDuration,
+    String? localOwnerName,
   }) => Get.toNamed(
     '/audio',
     arguments: {
@@ -70,6 +78,13 @@ class AudioPage extends StatefulWidget {
       'start': ?start,
       'audioUrl': ?audioUrl,
       'extraId': ?extraId,
+      'isLocal': isLocal,
+      'localTitle': ?localTitle,
+      'localCover': ?localCover,
+      'localOid': ?localOid,
+      'localCid': ?localCid,
+      'localDuration': ?localDuration,
+      'localOwnerName': ?localOwnerName,
     },
   );
 }
@@ -114,6 +129,9 @@ class _AudioPageState extends State<AudioPage> {
             }),
           Builder(
             builder: (context) {
+              final orders = _controller.isLocal
+                  ? const [ListOrder.ORDER_NORMAL, ListOrder.ORDER_REVERSE]
+                  : ListOrder.values;
               return PopupMenuButton<ListOrder>(
                 tooltip: '排序',
                 icon: const Icon(Icons.sort, size: 22),
@@ -122,7 +140,7 @@ class _AudioPageState extends State<AudioPage> {
                   _controller.onChangeOrder(value);
                   (context as Element).markNeedsBuild();
                 },
-                itemBuilder: (context) => ListOrder.values
+                itemBuilder: (context) => orders
                     .map((e) => PopupMenuItem(value: e, child: Text(e.title)))
                     .toList(),
               );
@@ -139,7 +157,7 @@ class _AudioPageState extends State<AudioPage> {
               ),
             icon: const Icon(Icons.schedule, size: 22),
           ),
-          if (_controller.isUgc)
+          if (_controller.isUgc && !_controller.isLocal)
             IconButton(
               tooltip: '更多',
               onPressed: _showMore,
@@ -178,7 +196,7 @@ class _AudioPageState extends State<AudioPage> {
                       children: [
                         Obx(() {
                           final audioItem = _controller.audioItem.value;
-                          if (audioItem != null) {
+                          if (audioItem != null && !_controller.isLocal) {
                             return _buildActions(audioItem);
                           }
                           return const SizedBox.shrink();
@@ -367,10 +385,7 @@ class _AudioPageState extends State<AudioPage> {
                           : iconButton(
                               icon: const Icon(Icons.clear),
                               onPressed: () {
-                                if (index < _controller.index!) {
-                                  _controller.index -= 1;
-                                }
-                                playlist.removeAt(index);
+                                _controller.removePlaylistItem(index);
                                 (context as Element).markNeedsBuild();
                               },
                               iconColor: colorScheme.outline,
@@ -908,7 +923,31 @@ class _AudioPageState extends State<AudioPage> {
     return Obx(() {
       final audioItem = _controller.audioItem.value;
       if (audioItem != null) {
+        final isLocal = _controller.isLocal;
         final cover = audioItem.arc.cover.http2https;
+        final coverWidget = isLocal && cover.startsWith('http')
+            ? NetworkImgLayer(
+                src: cover,
+                width: 170,
+                height: 170,
+                cacheWidth: false,
+              )
+            : isLocal
+            ? Image.file(
+                File(cover),
+                width: 170,
+                height: 170,
+                fit: BoxFit.cover,
+              )
+            : fromHero(
+                tag: cover,
+                child: NetworkImgLayer(
+                  src: cover,
+                  width: 170,
+                  height: 170,
+                  cacheWidth: false,
+                ),
+              );
         return Column(
           children: [
             Expanded(
@@ -924,15 +963,7 @@ class _AudioPageState extends State<AudioPage> {
                         onTap: () => PageUtils.imageView(
                           imgList: [SourceModel(url: cover)],
                         ),
-                        child: fromHero(
-                          tag: cover,
-                          child: NetworkImgLayer(
-                            src: cover,
-                            width: 170,
-                            height: 170,
-                            cacheWidth: false,
-                          ),
-                        ),
+                        child: coverWidget,
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -941,7 +972,33 @@ class _AudioPageState extends State<AudioPage> {
                       style: const TextStyle(height: 1.7, fontSize: 16),
                     ),
                     const SizedBox(height: 12),
-                    if (audioItem.owner.hasName()) ...[
+                    if (isLocal) ...[
+                      if (audioItem.owner.hasName())
+                        Text(
+                          audioItem.owner.name,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: colorScheme.outline,
+                          ),
+                        ),
+                      if (audioItem.arc.hasDuration())
+                        Row(
+                          children: [
+                            Icon(
+                              size: 14,
+                              Icons.headphones_outlined,
+                              color: colorScheme.outline,
+                            ),
+                            Text(
+                              ' ${DurationUtils.formatDuration(audioItem.arc.duration.toInt() ~/ 1000)}',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: colorScheme.outline,
+                              ),
+                            ),
+                          ],
+                        ),
+                    ] else if (audioItem.owner.hasName()) ...[
                       GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: () {
@@ -967,39 +1024,42 @@ class _AudioPageState extends State<AudioPage> {
                       ),
                       const SizedBox(height: 10),
                     ],
-                    Row(
-                      children: [
-                        Icon(
-                          size: 14,
-                          Icons.headphones_outlined,
-                          color: colorScheme.outline,
-                        ),
-                        Text.rich(
-                          TextSpan(
-                            children: [
-                              TextSpan(
-                                text:
-                                    ' ${NumUtils.numFormat(audioItem.stat.view)}   '
-                                    '${DateFormatUtils.dateFormat(audioItem.arc.publish.toInt(), long: DateFormatUtils.longFormatD)}   ',
-                              ),
-                              TextSpan(
-                                text: audioItem.arc.displayedOid,
-                                style: TextStyle(color: colorScheme.secondary),
-                                recognizer: NoDeadlineTapGestureRecognizer()
-                                  ..onTap = () => Utils.copyText(
-                                    audioItem.arc.displayedOid,
-                                  ),
-                              ),
-                            ],
-                          ),
-                          style: TextStyle(
-                            fontSize: 13,
+                    if (!isLocal)
+                      Row(
+                        children: [
+                          Icon(
+                            size: 14,
+                            Icons.headphones_outlined,
                             color: colorScheme.outline,
                           ),
-                        ),
-                      ],
-                    ),
-                    if (audioItem.arc.hasDesc()) ...[
+                          Text.rich(
+                            TextSpan(
+                              children: [
+                                TextSpan(
+                                  text:
+                                      ' ${NumUtils.numFormat(audioItem.stat.view)}   '
+                                      '${DateFormatUtils.dateFormat(audioItem.arc.publish.toInt(), long: DateFormatUtils.longFormatD)}   ',
+                                ),
+                                TextSpan(
+                                  text: audioItem.arc.displayedOid,
+                                  style: TextStyle(
+                                    color: colorScheme.secondary,
+                                  ),
+                                  recognizer: NoDeadlineTapGestureRecognizer()
+                                    ..onTap = () => Utils.copyText(
+                                      audioItem.arc.displayedOid,
+                                    ),
+                                ),
+                              ],
+                            ),
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colorScheme.outline,
+                            ),
+                          ),
+                        ],
+                      ),
+                    if (!isLocal && audioItem.arc.hasDesc()) ...[
                       const SizedBox(height: 10),
                       SelectionText(audioItem.arc.desc),
                     ],
@@ -1007,7 +1067,7 @@ class _AudioPageState extends State<AudioPage> {
                 ),
               ),
             ),
-            if (isPortrait) ...[
+            if (isPortrait && !isLocal) ...[
               const SizedBox(height: 10),
               _buildActions(audioItem),
             ],
