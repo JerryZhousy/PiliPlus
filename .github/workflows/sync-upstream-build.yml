@@ -1,11 +1,9 @@
 name: Sync upstream and build custom apps
 
 on:
-  schedule:
-    # Twice a day: merge upstream code. A full build only runs when upstream
-    # publishes a new release, or when 7 days have passed since the last fork
-    # release and the code has changed (see "Decide whether to build").
-    - cron: "17 6,18 * * *"
+  # Disabled in this fork; upstream sync is handled by sync-upstream.yml.
+  # schedule:
+  #   - cron: "17 6,18 * * *"
   workflow_dispatch:
     inputs:
       force_build:
