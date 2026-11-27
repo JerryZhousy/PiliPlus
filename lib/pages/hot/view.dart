@@ -63,6 +63,7 @@ class _HotPageState extends State<HotPage>
       key: controller.refreshKey,
       onRefresh: controller.onRefresh,
       child: CustomScrollView(
+        key: const PageStorageKey(HotPage),
         physics: const AlwaysScrollableScrollPhysics(),
         controller: controller.scrollController,
         slivers: [

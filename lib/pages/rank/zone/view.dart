@@ -42,6 +42,7 @@ class _ZonePageState extends State<ZonePage>
       key: controller.refreshKey,
       onRefresh: controller.onRefresh,
       child: CustomScrollView(
+        key: PageStorageKey((widget.rid, widget.seasonType)),
         controller: controller.scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [

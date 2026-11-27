@@ -9,11 +9,16 @@ import 'dart:async' show Completer;
 import 'package:PiliPlus/common/widgets/refresh_layout.dart';
 import 'package:PiliPlus/common/widgets/scroll_behavior.dart';
 import 'package:PiliPlus/common/widgets/scroll_physics.dart'
-    show BouncingScrollPhysicsExt;
+    show
+        BouncingScrollPhysicsExt,
+        DimensionPreservingRangeScrollPhysics,
+        DimensionPreservingScrollPhysics,
+        ScrollDimensionAnchor;
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:extended_nested_scroll_view/refresh.dart';
 import 'package:flutter/foundation.dart' show clampDouble;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:material_ui/material_ui.dart' hide RefreshIndicator;
 
 const kIndicatorSize = 49.0;
@@ -230,6 +235,7 @@ class RefreshIndicatorState extends State<RefreshIndicator>
   late Future<void> _pendingRefreshFuture;
   double? _dragOffset;
   late Color _effectiveValueColor;
+  final ScrollDimensionAnchor _dimensionAnchor = ScrollDimensionAnchor();
   // late Color _backgroundColor;
 
   static final Animatable<double> _threeQuarterTween = Tween<double>(
@@ -280,9 +286,25 @@ class RefreshIndicatorState extends State<RefreshIndicator>
   @protected
   @override
   void dispose() {
+    _dimensionAnchor.clear();
     _positionController.dispose();
     _scaleController.dispose();
     super.dispose();
+  }
+
+  double? _viewportWidth() {
+    if (!mounted) return null;
+    final renderObject = context.findRenderObject();
+    if (renderObject is RenderBox) {
+      final constraints = renderObject.constraints;
+      if (constraints.hasBoundedWidth) {
+        return constraints.maxWidth;
+      }
+      if (renderObject.hasSize) {
+        return renderObject.size.width;
+      }
+    }
+    return null;
   }
 
   void _setupColorTween() {
@@ -325,6 +347,12 @@ class RefreshIndicatorState extends State<RefreshIndicator>
   bool _handleScrollNotification(ScrollNotification notification) {
     if (!widget.notificationPredicate(notification)) {
       return false;
+    }
+    if (notification is ScrollStartNotification ||
+        notification is UserScrollNotification ||
+        notification is ScrollUpdateNotification ||
+        notification is OverscrollNotification) {
+      _dimensionAnchor.clear();
     }
     if (_shouldStart(notification)) {
       setState(() {
@@ -442,6 +470,7 @@ class RefreshIndicatorState extends State<RefreshIndicator>
   void _show() {
     assert(_status != RefreshIndicatorStatus.refresh);
     assert(_status != RefreshIndicatorStatus.snap);
+    _dimensionAnchor.clear();
     final Completer<void> completer = Completer<void>();
     _pendingRefreshFuture = completer.future;
     _status = RefreshIndicatorStatus.snap;
@@ -500,9 +529,17 @@ class RefreshIndicatorState extends State<RefreshIndicator>
     assert(debugCheckHasMaterialLocalizations(context));
     Widget child = NotificationListener<ScrollNotification>(
       onNotification: _handleScrollNotification,
-      child: NotificationListener<OverscrollIndicatorNotification>(
-        onNotification: _handleIndicatorNotification,
-        child: widget.child,
+      child: NotificationListener<ScrollMetricsNotification>(
+        onNotification: (ScrollMetricsNotification notification) {
+          if (widget.notificationPredicate(notification.asScrollUpdate())) {
+            _dimensionAnchor.seedWidth(_viewportWidth());
+          }
+          return false;
+        },
+        child: NotificationListener<OverscrollIndicatorNotification>(
+          onNotification: _handleIndicatorNotification,
+          child: widget.child,
+        ),
       ),
     );
     assert(() {
@@ -541,19 +578,32 @@ class RefreshIndicatorState extends State<RefreshIndicator>
         return ScrollConfiguration(
           behavior: RefreshScrollBehavior(
             scrollPhysics: RefreshScrollPhysicsIOS(
-              parent: const RangeMaintainingScrollPhysics(),
+              parent: DimensionPreservingRangeScrollPhysics(
+                dimensionAnchor: _dimensionAnchor,
+                viewportWidthGetter: _viewportWidth,
+              ),
               onDrag: _onDrag,
             ),
           ),
           child: child,
         );
       }
-      return child;
+      return ScrollConfiguration(
+        behavior: RefreshPreservingScrollBehavior(
+          parent: ScrollConfiguration.of(context),
+          dimensionAnchor: _dimensionAnchor,
+          viewportWidthGetter: _viewportWidth,
+        ),
+        child: child,
+      );
     }
     return ScrollConfiguration(
       behavior: RefreshScrollBehavior(
         scrollPhysics: RefreshScrollPhysics(
-          parent: const RangeMaintainingScrollPhysics(),
+          parent: DimensionPreservingRangeScrollPhysics(
+            dimensionAnchor: _dimensionAnchor,
+            viewportWidthGetter: _viewportWidth,
+          ),
           onDrag: _onDrag,
         ),
       ),
@@ -623,6 +673,49 @@ class RefreshScrollBehavior extends CustomScrollBehavior {
   @override
   ScrollPhysics getScrollPhysics(BuildContext context) {
     return scrollPhysics;
+  }
+}
+
+class RefreshPreservingScrollBehavior extends ScrollBehavior {
+  const RefreshPreservingScrollBehavior({
+    required this.parent,
+    required this.dimensionAnchor,
+    required this.viewportWidthGetter,
+  });
+
+  final ScrollBehavior parent;
+  final ScrollDimensionAnchor dimensionAnchor;
+  final ValueGetter<double?> viewportWidthGetter;
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) {
+    return DimensionPreservingScrollPhysics(
+      parent: parent.getScrollPhysics(context),
+      dimensionAnchor: dimensionAnchor,
+      viewportWidthGetter: viewportWidthGetter,
+    );
+  }
+
+  @override
+  Widget buildOverscrollIndicator(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) => parent.buildOverscrollIndicator(context, child, details);
+
+  @override
+  Widget buildScrollbar(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) => parent.buildScrollbar(context, child, details);
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => parent.dragDevices;
+
+  @override
+  bool shouldNotify(covariant RefreshPreservingScrollBehavior oldDelegate) {
+    return parent != oldDelegate.parent;
   }
 }
 

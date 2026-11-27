@@ -59,6 +59,7 @@ class _PgcPageState extends State<PgcPage> with AutomaticKeepAliveClientMixin {
       key: controller.refreshKey,
       onRefresh: controller.onRefresh,
       child: CustomScrollView(
+        key: PageStorageKey(widget.tabType),
         controller: controller.scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [

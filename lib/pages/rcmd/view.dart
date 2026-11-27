@@ -39,6 +39,7 @@ class _RcmdPageState extends State<RcmdPage>
         key: controller.refreshKey,
         onRefresh: controller.onRefresh,
         child: CustomScrollView(
+          key: const PageStorageKey(RcmdPage),
           controller: controller.scrollController,
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [

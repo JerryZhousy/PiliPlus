@@ -1,6 +1,7 @@
 import 'package:PiliPlus/common/widgets/gesture/horizontal_drag_gesture_recognizer.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:flutter/foundation.dart' show clampDouble;
 import 'package:material_ui/material_ui.dart';
 
 Widget tabBarView({
@@ -120,5 +121,151 @@ mixin ClampingBoundaryMixin on ScrollPhysics {
       return value - position.maxScrollExtent;
     }
     return 0.0;
+  }
+}
+
+class ScrollDimensionAnchor {
+  double? _savedPixels;
+  double? _savedWidth;
+  double? _savedHeight;
+  double? _lastWidth;
+
+  void seedWidth(double? width) {
+    if (width != null && _lastWidth == null) {
+      _lastWidth = width;
+    }
+  }
+
+  void clear() {
+    _savedPixels = null;
+    _savedWidth = null;
+    _savedHeight = null;
+  }
+}
+
+/// Preserves scroll offset across temporary viewport contractions (such as an
+/// offstage feed laying out in landscape while a video is fullscreen) and
+/// restores it when the viewport width returns.
+mixin DimensionPreservingScrollPhysicsMixin on ScrollPhysics {
+  ScrollDimensionAnchor? get dimensionAnchor;
+  ValueGetter<double?>? get viewportWidthGetter;
+
+  @override
+  double adjustPositionForNewDimensions({
+    required ScrollMetrics oldPosition,
+    required ScrollMetrics newPosition,
+    required bool isScrolling,
+    required double velocity,
+  }) {
+    final double adjusted = super.adjustPositionForNewDimensions(
+      oldPosition: oldPosition,
+      newPosition: newPosition,
+      isScrolling: isScrolling,
+      velocity: velocity,
+    );
+    final anchor = dimensionAnchor;
+    if (anchor == null || newPosition.axis != Axis.vertical) {
+      return adjusted;
+    }
+
+    final double? currWidth = viewportWidthGetter?.call();
+    final double currHeight = newPosition.viewportDimension;
+    final double? prevWidth = anchor._lastWidth;
+    final double prevHeight = oldPosition.viewportDimension;
+    if (currWidth != null) {
+      anchor._lastWidth = currWidth;
+    }
+
+    if (isScrolling || velocity != 0.0) {
+      anchor.clear();
+      return adjusted;
+    }
+
+    final double? savedPixels = anchor._savedPixels;
+    if (savedPixels != null) {
+      final double? savedWidth = anchor._savedWidth;
+      final double? savedHeight = anchor._savedHeight;
+      final bool dimensionRestored = savedWidth != null
+          ? (currWidth == null || currWidth <= savedWidth * 1.15)
+          : (savedHeight == null || currHeight >= savedHeight * 0.85);
+      final bool canRestore =
+          dimensionRestored &&
+          (newPosition.maxScrollExtent >= savedPixels ||
+              newPosition.maxScrollExtent > oldPosition.maxScrollExtent);
+      if (canRestore) {
+        final double target = clampDouble(
+          savedPixels,
+          newPosition.minScrollExtent,
+          newPosition.maxScrollExtent,
+        );
+        if (savedPixels <= newPosition.maxScrollExtent) {
+          anchor.clear();
+        }
+        return target;
+      }
+      return adjusted;
+    }
+
+    final bool widthChanged =
+        currWidth != null && prevWidth != null && currWidth != prevWidth;
+    final bool heightChanged = currHeight != prevHeight;
+    if ((widthChanged || heightChanged) &&
+        adjusted < oldPosition.pixels &&
+        newPosition.maxScrollExtent < oldPosition.maxScrollExtent) {
+      anchor
+        .._savedPixels = oldPosition.pixels
+        .._savedWidth = prevWidth
+        .._savedHeight = prevHeight;
+    }
+    return adjusted;
+  }
+}
+
+class DimensionPreservingRangeScrollPhysics
+    extends RangeMaintainingScrollPhysics
+    with DimensionPreservingScrollPhysicsMixin {
+  const DimensionPreservingRangeScrollPhysics({
+    super.parent,
+    this.dimensionAnchor,
+    this.viewportWidthGetter,
+  });
+
+  @override
+  final ScrollDimensionAnchor? dimensionAnchor;
+
+  @override
+  final ValueGetter<double?>? viewportWidthGetter;
+
+  @override
+  DimensionPreservingRangeScrollPhysics applyTo(ScrollPhysics? ancestor) {
+    return DimensionPreservingRangeScrollPhysics(
+      parent: buildParent(ancestor),
+      dimensionAnchor: dimensionAnchor,
+      viewportWidthGetter: viewportWidthGetter,
+    );
+  }
+}
+
+class DimensionPreservingScrollPhysics extends ScrollPhysics
+    with DimensionPreservingScrollPhysicsMixin {
+  const DimensionPreservingScrollPhysics({
+    super.parent,
+    this.dimensionAnchor,
+    this.viewportWidthGetter,
+  });
+
+  @override
+  final ScrollDimensionAnchor? dimensionAnchor;
+
+  @override
+  final ValueGetter<double?>? viewportWidthGetter;
+
+  @override
+  DimensionPreservingScrollPhysics applyTo(ScrollPhysics? ancestor) {
+    return DimensionPreservingScrollPhysics(
+      parent: buildParent(ancestor),
+      dimensionAnchor: dimensionAnchor,
+      viewportWidthGetter: viewportWidthGetter,
+    );
   }
 }
