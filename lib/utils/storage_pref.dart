@@ -198,6 +198,10 @@ abstract final class Pref {
   static FullScreenMode get fullScreenMode {
     int? index = _setting.get(SettingBoxKey.fullScreenMode);
     if (index == null) {
+      final size = DeviceUtils.size;
+      if (size.isEmpty) {
+        return .auto;
+      }
       final FullScreenMode mode = horizontalScreen && DeviceUtils.isTablet
           ? .none
           : .auto;
@@ -697,6 +701,10 @@ abstract final class Pref {
   static bool get horizontalScreen {
     bool? horizontalScreen = _setting.get(SettingBoxKey.horizontalScreen);
     if (horizontalScreen == null) {
+      final size = DeviceUtils.size;
+      if (size.isEmpty) {
+        return false;
+      }
       final isTablet = DeviceUtils.isTablet;
       _setting.put(SettingBoxKey.horizontalScreen, isTablet);
       return isTablet;
