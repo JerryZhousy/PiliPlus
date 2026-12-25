@@ -50,7 +50,7 @@ class OnlineAudioController extends GetxController
   late List<Int64> subId;
   late int itemType;
   Int64? extraId;
-  late final PlaylistSource from;
+  late PlaylistSource from;
   @override
   late final bool isUgc = itemType == 1;
 
@@ -83,7 +83,7 @@ class OnlineAudioController extends GetxController
     _queryPlayList(isInit: true);
 
     final String? audioUrl = args['audioUrl'];
-    final hasAudioUrl = audioUrl != null;
+    final hasAudioUrl = audioUrl != null && audioUrl.isNotEmpty;
     if (hasAudioUrl) {
       _querySponsorBlock();
       onOpenMedia(audioUrl, grpc: args['grpc'] ?? false);
@@ -109,10 +109,20 @@ class OnlineAudioController extends GetxController
     );
   }
 
+  bool get _canFallbackToUpArchive => isUgc && from != .UP_ARCHIVE;
+
+  Future<void> _fallbackToUpArchive() {
+    from = .UP_ARCHIVE;
+    id = oid;
+    extraId = null;
+    return _queryPlayList(isInit: true, allowFallback: false);
+  }
+
   Future<void> _queryPlayList({
     bool isInit = false,
     bool isLoadPrev = false,
     bool isLoadNext = false,
+    bool allowFallback = true,
   }) async {
     final res = await AudioGrpc.audioPlayList(
       id: id,
@@ -128,19 +138,26 @@ class OnlineAudioController extends GetxController
       extraId: extraId,
       order: order,
     );
+    if (isClosed) return;
     if (res case Success(:final response)) {
       if (isInit) {
-        late final paginationReply = response.paginationReply;
-        _prev = response.reachStart ? null : paginationReply.prev;
-        _next = response.reachEnd ? null : paginationReply.next;
         final index = response.list.indexWhere((e) => e.item.oid == oid);
         if (index != -1) {
+          late final paginationReply = response.paginationReply;
+          _prev = response.reachStart ? null : paginationReply.prev;
+          _next = response.reachEnd ? null : paginationReply.next;
           this.index = index;
           playlist = response.list;
           updateCurrItem(response.list[index]);
           if (response.list.length > 1) {
             updatePlaybackState();
           }
+        } else if (allowFallback && _canFallbackToUpArchive) {
+          await _fallbackToUpArchive();
+        } else {
+          _prev = null;
+          _next = null;
+          SmartDialog.showToast('未获取到音频信息');
         }
       } else if (isLoadPrev) {
         _prev = response.reachStart ? null : response.paginationReply.prev;
@@ -154,6 +171,8 @@ class OnlineAudioController extends GetxController
           playlist?.addAll(response.list);
         }
       }
+    } else if (isInit && allowFallback && _canFallbackToUpArchive) {
+      await _fallbackToUpArchive();
     } else {
       res.toast();
     }
