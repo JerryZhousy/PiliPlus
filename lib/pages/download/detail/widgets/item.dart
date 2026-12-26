@@ -226,31 +226,27 @@ class DetailItem extends StatelessWidget {
                   defaultValue: false,
                 );
             if (inAudioPlayer) {
-              AudioPage.toAudioPage(
-                offline: true,
-                cid: cid,
-                playlist: [entry],
-              );
-            } else {
-              await PageUtils.toVideoPage(
-                aid: entry.avid,
-                cid: cid!,
-                cover: entry.cover,
-                title: entry.showTitle,
-                isVertical: entry.pageData?.isVertical ?? false,
-                extraArguments: {
-                  'sourceType': SourceType.file,
-                  'entry': entry,
-                },
-              );
-              if (context.mounted) {
-                Timer(const Duration(milliseconds: 400), () {
-                  if (context.mounted) {
-                    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
-                    progress?.notifyListeners();
-                  }
-                });
-              }
+              entry.toAudioPage();
+              return;
+            }
+            await PageUtils.toVideoPage(
+              aid: entry.avid,
+              cid: cid!,
+              cover: entry.cover,
+              title: entry.showTitle,
+              dimension: entry.pageData?.dimension,
+              extraArguments: {
+                'sourceType': SourceType.file,
+                'entry': entry,
+              },
+            );
+            if (context.mounted) {
+              Timer(const Duration(milliseconds: 400), () {
+                if (context.mounted) {
+                  // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+                  progress?.notifyListeners();
+                }
+              });
             }
           } else {
             final curDownload = downloadService.curDownload.value;

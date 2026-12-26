@@ -1,3 +1,4 @@
+import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:path/path.dart' as path;
 
@@ -26,6 +27,16 @@ class FileSource extends DataSource {
   final String dir;
   final bool isMp4;
   final bool audioOnly;
+
+  static FileSource fromEntry(BiliDownloadEntryInfo entry) {
+    return FileSource(
+      dir: entry.entryDirPath,
+      isMp4: entry.mediaType == 1,
+      hasDashAudio: entry.hasDashAudio,
+      audioOnly: entry.audioOnly,
+      typeTag: entry.typeTag!,
+    );
+  }
 
   FileSource({
     required this.dir,
