@@ -29,6 +29,7 @@ import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
+import 'package:PiliPlus/plugin/pl_player/utils/video_freeze_detector.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/screenshot_layout.dart';
 import 'package:PiliPlus/services/thread_ripper/auto_concurrency.dart';
 import 'package:PiliPlus/services/thread_ripper/range_proxy.dart';
@@ -737,6 +738,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     Future<void> Function(Duration position)? refreshPlayUrl,
   }) async {
     try {
+      final mediaChanged = _bvid != bvid || this.cid != cid;
       _processing = true;
       this.isLive = isLive;
       _videoType = videoType ?? VideoType.ugc;
@@ -749,6 +751,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _playUrlRefused = false;
       _refreshingPlayUrl = false;
       _ripperLost = false;
+      _freezeDetector.reset();
+      if (mediaChanged) {
+        _freezeRecoveries = 0;
+        _lastFreezeRecoveryAt = null;
+      }
       // 初始化数据加载状态
       dataStatus.value = DataStatus.loading;
       // 初始化全屏方向
@@ -911,6 +918,89 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   static const _earlyEndSpot = Duration(seconds: 5);
+
+  // A single DASH track can end or stall on its own: mpv keeps playing the
+  // audio stream, so `completed` and `buffering` never fire and the picture
+  // stays on the last frame. Sample video-pts while the position advances and
+  // reopen at the current position when only the video has frozen.
+  final _freezeDetector = VideoFreezeDetector();
+  Timer? _freezeTimer;
+  DateTime? _lastFreezeRecoveryAt;
+  int _freezeRecoveries = 0;
+
+  void _sampleVideoFreeze() {
+    final player = _videoPlayerController;
+    if (player == null ||
+        isLive ||
+        isFileSource ||
+        onlyPlayAudio.value ||
+        !visible ||
+        !playerStatus.isPlaying ||
+        isBuffering.value ||
+        isSeeking.value ||
+        _processing ||
+        _ripperRestarting ||
+        _refreshingPlayUrl) {
+      _freezeDetector.reset();
+      return;
+    }
+    final state = player.state;
+    if (state.completed || state.width <= 0 || state.height <= 0) {
+      _freezeDetector.reset();
+      return;
+    }
+    final duration = state.duration;
+    if (duration > Duration.zero &&
+        duration - state.position < _earlyEndSpot) {
+      _freezeDetector.reset();
+      return;
+    }
+    final double? pts;
+    try {
+      pts = double.tryParse(player.getProperty('video-pts'));
+    } catch (_) {
+      _freezeDetector.reset();
+      return;
+    }
+    if (_freezeDetector.sample(
+      positionMs: state.position.inMilliseconds,
+      pts: pts,
+    )) {
+      _freezeDetector.reset();
+      _recoverFrozenVideo();
+    } else if (_freezeDetector.takeHealthyRun()) {
+      _freezeRecoveries = 0;
+      _lastFreezeRecoveryAt = null;
+    }
+  }
+
+  void _recoverFrozenVideo() {
+    final player = _videoPlayerController;
+    if (player == null ||
+        isLive ||
+        isFileSource ||
+        onlyPlayAudio.value ||
+        _refreshingPlayUrl) {
+      return;
+    }
+    final now = DateTime.now();
+    final cooldown = Duration(
+      seconds: min(60, 5 * (1 << _freezeRecoveries.clamp(0, 4))),
+    );
+    if (_lastFreezeRecoveryAt case final last?
+        when now.difference(last) < cooldown) {
+      return;
+    }
+    final position = player.state.position;
+    if (_refreshPlayUrl != null) {
+      _lastFreezeRecoveryAt = now;
+      if (_freezeRecoveries < 4) _freezeRecoveries++;
+      _reloadAt(position, pause: false, message: '画面卡住，正在重新加载');
+    } else if (refreshPlayer() != null) {
+      _lastFreezeRecoveryAt = now;
+      if (_freezeRecoveries < 4) _freezeRecoveries++;
+    }
+  }
 
   void _onPlayUrlRefused() {
     final fetchedAt = _playUrlFetchedAt;
@@ -1132,6 +1222,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
 
     assert(!isLive || seekTo == null);
+    // mpv's socket read timeout is 5 s by default, shorter than the proxy's
+    // retry window (~30 s). A network stall would make mpv drop the track
+    // instead of letting the proxy retry and resume it.
+    player.setProperty(
+      'network-timeout',
+      _ripperProxy != null ? '60' : '5',
+    );
     _ripperRestarting = true;
     await player.open(
       Media(
@@ -1220,6 +1317,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 播放事件监听
   void _startListeners(NativePlayer player) {
     assert(_subscriptions == null);
+    _freezeTimer?.cancel();
+    _freezeTimer = Timer.periodic(
+      const Duration(milliseconds: 1500),
+      (_) => _sampleVideoFreeze(),
+    );
     final stream = player.stream;
     _subscriptions = [
       /// playing
@@ -1392,6 +1494,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _subscriptions?.forEach((e) => e.cancel());
     _subscriptions?.clear();
     _subscriptions = null;
+    _freezeTimer?.cancel();
+    _freezeTimer = null;
+    _freezeDetector.reset();
   }
 
   /// 跳转至指定位置
@@ -1405,6 +1510,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _heartDuration = position.inSeconds;
 
     danmakuController?.clear();
+    _freezeDetector.reset();
     _ripperRestarting = true;
     try {
       await _videoPlayerController?.seek(position);
