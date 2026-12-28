@@ -26,7 +26,7 @@ try {
     $updatedContent | Set-Content -Path 'pubspec.yaml' -Encoding UTF8
 
     $buildTime = [int]([DateTimeOffset]::Now.ToUnixTimeSeconds())
-    $customVersionName = "$versionName.lemontea"
+    $customVersionName = "$versionName.graygoo"
 
     $data = @{
         'pili.name' = $customVersionName
@@ -38,6 +38,9 @@ try {
     $data | ConvertTo-Json -Compress | Out-File 'pili_release.json' -Encoding UTF8
 
     Add-Content -Path $env:GITHUB_ENV -Value "version=$customVersionName+$versionCode"
+    Add-Content -Path $env:GITHUB_ENV -Value "base_version=$versionName"
+    Add-Content -Path $env:GITHUB_ENV -Value "version_code=$versionCode"
+    Add-Content -Path $env:GITHUB_ENV -Value "commit_hash=$commitHash"
 }
 catch {
     Write-Error "Prebuild Error: $($_.Exception.Message)"

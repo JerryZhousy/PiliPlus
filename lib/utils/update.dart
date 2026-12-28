@@ -12,7 +12,7 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:material_ui/material_ui.dart';
@@ -36,54 +36,32 @@ abstract final class Update {
           extra: {'account': const NoAccount()},
         ),
       );
-      if (res.data is Map || res.data.isEmpty) {
+      if (res.data is! List || (res.data as List).isEmpty) {
         if (!isAuto) {
           SmartDialog.showToast('检查更新失败，GitHub接口未返回数据，请检查网络');
         }
         return;
       }
-      final data = res.data[0];
+      final data = selectLatestRelease(res.data as List);
+      if (data == null) {
+        if (!isAuto) {
+          SmartDialog.showToast('已是最新版本');
+        }
+        return;
+      }
       final String releaseName =
           data['name'] is String && (data['name'] as String).isNotEmpty
           ? data['name']
           : '${data['tag_name']}';
-      final int? latestBuildCode = int.tryParse(releaseName.split('+').last);
-      final bool legacyIsLatest = latestBuildCode == null
-          ? BuildConfig.buildTime >=
-                DateTime.parse(data['created_at']).millisecondsSinceEpoch ~/
-                    1000
-          : BuildConfig.versionCode >= latestBuildCode;
-      final String? currentUpstreamVersion = _leadingVersion(
-        BuildConfig.versionName,
-      );
-      final String? latestUpstreamVersion = _releaseUpstreamVersion(
+      final bool isLatest = isReleaseUpToDate(
         data,
-        releaseName,
+        releaseName: releaseName,
+        currentVersionCode: BuildConfig.versionCode,
+        currentBuildTime: BuildConfig.buildTime,
+        currentCommitHash: BuildConfig.commitHash,
       );
-      final String? releaseCommit = data['target_commitish'] is String
-          ? data['target_commitish'] as String
-          : null;
-      final bool hasCommitInfo =
-          releaseCommit != null &&
-          releaseCommit.isNotEmpty &&
-          BuildConfig.commitHash != 'N/A';
-      final bool isLatest;
-      if (currentUpstreamVersion != null && latestUpstreamVersion != null) {
-        final bool hasOfficialUpdate =
-            currentUpstreamVersion != latestUpstreamVersion;
-        isLatest = isAuto
-            ? !hasOfficialUpdate
-            : !hasOfficialUpdate &&
-                  (!hasCommitInfo || releaseCommit == BuildConfig.commitHash);
-      } else {
-        isLatest = legacyIsLatest;
-      }
-      // 自动检查只在官方版本变化时提示，所以“跳过此版本”按官方版本号记；
-      // 解析不出官方版本号时退回按 release tag 记。手动检查不受影响。
-      final String skipKey = latestUpstreamVersion ?? '${data['tag_name']}';
-      final bool canSkip =
-          latestUpstreamVersion == null ||
-          latestUpstreamVersion != currentUpstreamVersion;
+      final String skipKey = '${data['tag_name']}';
+      const bool canSkip = true;
       if (isLatest) {
         if (!isAuto) {
           SmartDialog.showToast('已是最新版本');
@@ -182,26 +160,55 @@ abstract final class Update {
     }
   }
 
-  static String? _leadingVersion(String value) =>
-      RegExp(r'^(\d+\.\d+\.\d+)').firstMatch(value.trim())?.group(1);
+  @visibleForTesting
+  static Map<String, dynamic>? selectLatestRelease(List releases) {
+    for (final item in releases) {
+      if (item is Map &&
+          item['draft'] != true &&
+          item['prerelease'] != true) {
+        return Map<String, dynamic>.from(item);
+      }
+    }
+    return null;
+  }
 
-  static String? _releaseUpstreamVersion(Map data, String releaseName) {
-    final String tag = data['tag_name'] is String
-        ? data['tag_name'] as String
-        : '';
-    final forkTagMatch = RegExp(
-      r'^v?(\d+\.\d+\.\d+)-fork\.\d+$',
-    ).firstMatch(tag);
-    if (forkTagMatch != null) return forkTagMatch.group(1);
+  @visibleForTesting
+  static bool isReleaseUpToDate(
+    Map<String, dynamic> data, {
+    required String releaseName,
+    required int currentVersionCode,
+    required int currentBuildTime,
+    required String currentCommitHash,
+  }) {
+    final String? releaseCommit = data['target_commitish'] is String
+        ? (data['target_commitish'] as String).trim()
+        : null;
+    final bool hasCommitInfo =
+        releaseCommit != null &&
+        RegExp(r'^[0-9a-fA-F]{7,40}$').hasMatch(releaseCommit) &&
+        currentCommitHash != 'N/A' &&
+        currentCommitHash.isNotEmpty;
+    final bool commitMatches =
+        hasCommitInfo &&
+        (releaseCommit == currentCommitHash ||
+            releaseCommit.startsWith(currentCommitHash) ||
+            currentCommitHash.startsWith(releaseCommit));
 
-    final String body = data['body'] is String ? data['body'] as String : '';
-    final upstreamNoteMatch = RegExp(
-      r'based on upstream release\s+v?(\d+\.\d+\.\d+)',
-      caseSensitive: false,
-    ).firstMatch(body);
-    if (upstreamNoteMatch != null) return upstreamNoteMatch.group(1);
+    final int? latestBuildCode = int.tryParse(releaseName.split('+').last);
+    if (latestBuildCode != null) {
+      if (currentVersionCode > latestBuildCode) return true;
+      if (currentVersionCode < latestBuildCode) return false;
+      return !hasCommitInfo || commitMatches;
+    }
 
-    return _leadingVersion(releaseName);
+    if (hasCommitInfo) return commitMatches;
+
+    final String? createdAt = data['created_at'] is String
+        ? data['created_at'] as String
+        : null;
+    if (createdAt == null) return true;
+    final int releaseTime = DateTime.parse(createdAt).millisecondsSinceEpoch ~/ 1000;
+    return currentBuildTime >= releaseTime;
   }
 
   // 下载适用于当前系统的安装包
