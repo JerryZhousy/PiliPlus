@@ -70,17 +70,16 @@ jobs:
           printf 'storeFile=key.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
             "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
 
-      - name: Build release APKs
+      - name: Build release APK (arm64-v8a)
         shell: bash
-        run: flutter build apk --release --split-per-abi --dart-define-from-file=pili_release.json --pub
+        run: flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define-from-file=pili_release.json --pub
 
-      - name: Rename APKs
+      - name: Rename APK
         shell: bash
         run: |
           mkdir -p release-assets
-          for file in build/app/outputs/flutter-apk/app-*-release.apk; do
-            abi="$(basename "$file" | sed -E 's|^app-(.*)-release\.apk$|\1|')"
-            mv "$file" "release-assets/PiliPlus_${version}_${abi}.apk"
+          for file in build/app/outputs/flutter-apk/app-arm64-v8a-release.apk; do
+            mv "$file" "release-assets/PiliPlus_${version}_arm64-v8a.apk"
           done
           ls -lh release-assets
 
