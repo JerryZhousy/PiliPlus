@@ -38,7 +38,8 @@ abstract final class SettingBoxKey {
       showBatteryLevel = 'showBatteryLevel',
       playerVolume = 'playerVolume',
       maxVolume = 'maxVolume',
-      cacheAudioEnterAudioPlayer = 'cacheAudioEnterAudioPlayer';
+      cacheAudioEnterAudioPlayer = 'cacheAudioEnterAudioPlayer',
+      showImageViewProgress = 'showImageViewProgress';
 
   static const String enableVerticalExpand = 'enableVerticalExpand',
       feedBackEnable = 'feedBackEnable',
