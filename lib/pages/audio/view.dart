@@ -1022,7 +1022,7 @@ class _AudioPageState extends State<AudioPage> {
           children: [
             Obx(() {
               final position = _controller.position.value;
-              if (_controller.player != null) {
+              if (_controller.playerReady.value) {
                 return Text(
                   DurationUtils.formatDuration(position),
                 );
@@ -1031,7 +1031,7 @@ class _AudioPageState extends State<AudioPage> {
             }),
             Obx(() {
               final duration = _controller.duration.value;
-              if (_controller.player != null) {
+              if (_controller.playerReady.value) {
                 return Text(
                   DurationUtils.formatDuration(duration),
                 );

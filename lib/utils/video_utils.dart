@@ -12,7 +12,7 @@ import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 
 (String userAgent, String? referer) playerHeaders(bool grpc) {
-  if (grpc) return const (Constants.userAgentApp, null);
+  if (grpc) return const (Constants.userAgentApp, HttpString.baseUrl);
   return const (BrowserUa.pc, HttpString.baseUrl);
 }
 

@@ -1,4 +1,5 @@
-import 'dart:async' show Timer, StreamSubscription;
+import 'dart:async' show Timer, StreamSubscription, unawaited;
+import 'dart:io' show Platform;
 
 import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
@@ -36,8 +37,12 @@ mixin BaseAudioController<T>
   late bool isDragging = false;
   final RxInt position = RxInt(0);
   final RxInt duration = RxInt(0);
+  final RxBool playerReady = false.obs;
 
   Timer? _statusTimer;
+  Timer? _errorTimer;
+  int _openToken = 0;
+  Future<void>? _initPlayerFuture;
   double? _lastVolume;
   late double speed = 1.0;
   PlayerStatus playerStatus = .paused;
@@ -169,19 +174,71 @@ mixin BaseAudioController<T>
     final (String userAgent, String? referer) = playerHeaders(grpc);
     player!.setMediaHeader(
       userAgent: userAgent,
-      // mpv cannot clear referer option
-      headers: {'Referer': ?referer},
+      referer: referer,
     );
+    if (referer == null) {
+      // media_kit skips null referer, so clear the sticky mpv property here.
+      player!.setProperty('referrer', '');
+    }
+  }
+
+  void cancelPendingMediaOpen() {
+    _openToken++;
+    _errorTimer?.cancel();
+    _errorTimer = null;
+  }
+
+  Future<void> openMediaUrl(String url, {bool grpc = true}) async {
+    final token = ++_openToken;
+    _errorTimer?.cancel();
+    _errorTimer = null;
+    await openMedia(url, grpc: grpc, token: token);
+  }
+
+  Future<void> openMedia(
+    String url, {
+    bool grpc = true,
+    required int token,
+  }) async {
+    await _initPlayerIfNeeded();
+    if (player == null || isClosed || token != _openToken) return;
+    _setMediaHeaderIfNeeded(grpc);
+    await player!.open(Media(url, start: start), play: false);
+    if (player == null || isClosed || token != _openToken) return;
+    await onPlay();
   }
 
   Future<void> onOpenMedia(String url, {bool grpc = true}) async {
-    await _initPlayerIfNeeded();
-    if (player == null) return;
-    _setMediaHeaderIfNeeded(grpc);
-    await player!.open(Media(url, start: start), play: false);
-    await onPlay();
-    start = null;
+    await openMediaUrl(url, grpc: grpc);
   }
+
+  bool _shouldIgnorePlayerError(String event) {
+    if (event.startsWith('error running') ||
+        event.startsWith('Failed to open .')) {
+      return true;
+    }
+    if (duration.value > 0 && position.value > 0) {
+      return !(event.startsWith('Failed to open ') ||
+          event.startsWith('Can not open ') ||
+          event.startsWith('Cannot open ') ||
+          event.startsWith('tcp: ffurl_read returned ') ||
+          event.startsWith('Could not open codec'));
+    }
+    return false;
+  }
+
+  void onPlayerError(String event) {
+    if (isClosed || _shouldIgnorePlayerError(event)) return;
+    final token = _openToken;
+    _errorTimer?.cancel();
+    _errorTimer = Timer(const Duration(milliseconds: 200), () {
+      _errorTimer = null;
+      if (isClosed || token != _openToken) return;
+      unawaited(onMediaError(event));
+    });
+  }
+
+  Future<void> onMediaError(String error) async {}
 
   void updatePlaybackState({Duration? position, String? debugLabel}) {
     videoPlayerServiceHandler?.onUpdateState(
@@ -194,26 +251,32 @@ mixin BaseAudioController<T>
     );
   }
 
-  Future<void> _initPlayerIfNeeded() async {
-    if (hasInit) return;
+  Future<void> _initPlayerIfNeeded() {
+    final existing = _initPlayerFuture;
+    if (existing != null) return existing;
     hasInit = true;
+    return _initPlayerFuture = _createPlayer();
+  }
+
+  Future<void> _createPlayer() async {
     assert(player == null, subscriptions = null);
-    player = await Player.create(
+    final p = await Player.create(
       configuration: PlayerConfiguration(
         options: {
           'volume': PlatformUtils.isDesktop
               ? (desktopVolume.value * 100).toString()
               : Pref.playerVolume.toString(),
+          if (Platform.isAndroid) 'ao': Pref.audioOutput,
           ...Pref.initBuffer(),
         },
       ),
     );
     if (isClosed) {
-      player!.dispose();
-      player = null;
+      p.dispose();
       return;
     }
-    final stream = player!.stream;
+    player = p;
+    final stream = p.stream;
     subscriptions = [
       stream.position.listen((position) {
         if (isDragging) return;
@@ -227,6 +290,9 @@ mixin BaseAudioController<T>
         }
       }),
       stream.duration.listen((duration) {
+        if (duration > Duration.zero) {
+          start = null;
+        }
         this.duration.value = duration.inSeconds;
       }),
       stream.playing.listen((playing) {
@@ -248,37 +314,40 @@ mixin BaseAudioController<T>
         }
       }),
       stream.completed.listen((completed) {
-        videoDetailController?.playedTime = player!.state.duration;
-        if (completed) {
-          playerStatus = .completed;
-          startStatusTimer();
-          if (shutdownTimerService.isWaiting) {
-            shutdownTimerService.handleWaiting();
-          } else {
-            switch (playMode.value) {
-              case .pause:
-                break;
-              case .listOrder:
-                playNext();
-                break;
-              case .singleCycle:
-                onPlay();
-                break;
-              case .listCycle:
-                if (!playNext()) {
-                  if (index != null && index != 0 && playlist != null) {
-                    playIndex(0);
-                  } else {
-                    onPlay();
-                  }
+        if (!completed) return;
+        final duration = p.state.duration;
+        if (duration <= Duration.zero) return;
+        videoDetailController?.playedTime = duration;
+        playerStatus = .completed;
+        startStatusTimer();
+        if (shutdownTimerService.isWaiting) {
+          shutdownTimerService.handleWaiting();
+        } else {
+          switch (playMode.value) {
+            case .pause:
+              break;
+            case .listOrder:
+              playNext();
+              break;
+            case .singleCycle:
+              onPlay();
+              break;
+            case .listCycle:
+              if (!playNext()) {
+                if (index != null && index != 0 && playlist != null) {
+                  playIndex(0);
+                } else {
+                  onPlay();
                 }
-                break;
-              case .autoPlayRelated:
-            }
+              }
+              break;
+            case .autoPlayRelated:
           }
         }
       }),
+      stream.error.listen(onPlayerError),
     ];
+    playerReady.value = true;
   }
 
   bool playPrev();
@@ -305,6 +374,12 @@ mixin BaseAudioController<T>
   @override
   void onClose() {
     stopStatusTimer();
+    _errorTimer?.cancel();
+    _errorTimer = null;
+    _openToken++;
+    _initPlayerFuture = null;
+    hasInit = false;
+    playerReady.value = false;
     shutdownTimerService
       ..onPause = null
       ..isPlaying = null

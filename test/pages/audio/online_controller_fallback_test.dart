@@ -1,13 +1,18 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:PiliPlus/common/constants.dart';
 import 'package:PiliPlus/grpc/bilibili/app/listener/v1.pb.dart';
 import 'package:PiliPlus/grpc/grpc_req.dart';
 import 'package:PiliPlus/grpc/url.dart';
+import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/init.dart';
+import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/pages/audio/online_controller.dart';
+import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:dio/dio.dart';
 import 'package:fixnum/fixnum.dart' show Int64;
 import 'package:flutter_test/flutter_test.dart';
@@ -15,9 +20,10 @@ import 'package:get/get.dart';
 import 'package:hive_ce/hive.dart';
 
 class _FakeGrpcAdapter implements HttpClientAdapter {
-  _FakeGrpcAdapter(this.handler);
+  _FakeGrpcAdapter(this.handler, {this.playUrlResponse});
 
   final ResponseBody Function(RequestOptions options, PlaylistReq? req) handler;
+  final PlayURLResp Function()? playUrlResponse;
   final List<PlaylistReq> playlistRequests = [];
   int playUrlRequestCount = 0;
 
@@ -35,7 +41,7 @@ class _FakeGrpcAdapter implements HttpClientAdapter {
     }
     if (options.uri.path == GrpcUrl.audioPlayUrl) {
       playUrlRequestCount++;
-      return _grpcResponse(PlayURLResp());
+      return _grpcResponse(playUrlResponse?.call() ?? PlayURLResp());
     }
     return _grpcError(2, '-404');
   }
@@ -68,10 +74,36 @@ class _FakeGrpcAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+class _TestOnlineAudioController extends OnlineAudioController {
+  final List<(String, bool)> opened = [];
+
+  @override
+  Future<void> openMedia(
+    String url, {
+    bool grpc = true,
+    required int token,
+  }) async {
+    opened.add((url, grpc));
+  }
+}
+
 DetailItem _detailItem(int oid, int cid, String title) => DetailItem(
   item: PlayItem(itemType: 1, oid: Int64(oid), subId: [Int64(cid)]),
   arc: BKArchive(oid: Int64(oid), title: title),
   owner: Author(mid: Int64(1156013218), name: 'tester'),
+);
+
+PlayURLResp _playUrlResp(List<DashItem> audios) => PlayURLResp(
+  playerInfo: [
+    MapEntry(Int64(1), PlayInfo(playDash: PlayDASH(audio: audios))),
+  ],
+);
+
+PlaylistResp _playlistResp(List<DetailItem> list) => PlaylistResp(
+  total: list.length,
+  reachStart: true,
+  reachEnd: true,
+  list: list,
 );
 
 void main() {
@@ -94,6 +126,8 @@ void main() {
 
   setUp(() {
     Get.testMode = true;
+    VideoUtils.cdnService = CDNService.backupUrl;
+    VideoUtils.disableAudioCDN = false;
   });
 
   tearDown(Get.reset);
@@ -103,7 +137,7 @@ void main() {
     await tempDir.delete(recursive: true);
   });
 
-  Future<OnlineAudioController> mountController({
+  Future<_TestOnlineAudioController> mountController({
     int? id = seasonId,
     PlaylistSource from = PlaylistSource.MEDIA_LIST,
     int? extraId = 8,
@@ -120,8 +154,8 @@ void main() {
       'grpc': false,
       'offline': false,
     };
-    final ctr = Get.put(OnlineAudioController(), tag: 'test');
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    final ctr = Get.put(_TestOnlineAudioController(), tag: 'test');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
     return ctr;
   }
 
@@ -232,5 +266,237 @@ void main() {
     );
 
     expect(adapter.playUrlRequestCount, 1);
+  });
+
+  const cosovUrl =
+      'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/audio.m4s'
+      '?os=cosovbv&upsig=cosov-signature';
+  const akamaiUrl =
+      'https://upos-hz-mirrorakam.akamaized.net/upgcxcode/audio.m4s'
+      '?os=akam&hdnts=exp%3D123~hmac%3Dabc';
+
+  test(
+    'gRPC audio playback keeps audio CDN bypass and sends Referer',
+    () async {
+      VideoUtils.cdnService = CDNService.ali;
+      VideoUtils.disableAudioCDN = true;
+      final adapter = _FakeGrpcAdapter(
+        (options, req) => _FakeGrpcAdapter._grpcResponse(
+          _playlistResp([_detailItem(oid, cid, 'audio')]),
+        ),
+        playUrlResponse: () => _playUrlResp([
+          DashItem(id: 30280, baseUrl: cosovUrl, backupUrl: [akamaiUrl]),
+        ]),
+      );
+      Request.dio.httpClientAdapter = adapter;
+
+      final ctr = await mountController(
+        id: null,
+        from: PlaylistSource.UP_ARCHIVE,
+        extraId: null,
+      );
+
+      expect(adapter.playUrlRequestCount, 1);
+      expect(ctr.opened.length, 1);
+      expect(ctr.opened.single.$1, cosovUrl);
+      expect(ctr.opened.single.$2, isTrue);
+      final (userAgent, referer) = playerHeaders(true);
+      expect(userAgent, Constants.userAgentApp);
+      expect(referer, HttpString.baseUrl);
+    },
+  );
+
+  test('gRPC audio selection uses AudioQuality rank', () async {
+    await GStorage.setting.put(SettingBoxKey.defaultAudioQaCellular, 30251);
+    addTearDown(
+      () => GStorage.setting.delete(SettingBoxKey.defaultAudioQaCellular),
+    );
+    final adapter = _FakeGrpcAdapter(
+      (options, req) => _FakeGrpcAdapter._grpcResponse(
+        _playlistResp([_detailItem(oid, cid, 'audio')]),
+      ),
+      playUrlResponse: () => _playUrlResp([
+        DashItem(id: 30216, baseUrl: 'https://cdn.example/64k.m4s'),
+        DashItem(id: 30232, baseUrl: 'https://cdn.example/132k.m4s'),
+        DashItem(id: 30280, baseUrl: 'https://cdn.example/192k.m4s'),
+      ]),
+    );
+    Request.dio.httpClientAdapter = adapter;
+
+    final ctr = await mountController(
+      id: null,
+      from: PlaylistSource.UP_ARCHIVE,
+      extraId: null,
+    );
+
+    expect(ctr.opened.single.$1, 'https://cdn.example/192k.m4s');
+  });
+
+  test('falls back to PlayURL when initial audioUrl fails', () async {
+    final adapter = _FakeGrpcAdapter(
+      (options, req) => _FakeGrpcAdapter._grpcResponse(
+        _playlistResp([_detailItem(oid, cid, 'audio')]),
+      ),
+      playUrlResponse: () => _playUrlResp([
+        DashItem(id: 30280, baseUrl: cosovUrl, backupUrl: [akamaiUrl]),
+      ]),
+    );
+    Request.dio.httpClientAdapter = adapter;
+
+    final ctr = await mountController(
+      audioUrl: 'https://initial.example/audio.m4s',
+    );
+    expect(ctr.opened.length, 1);
+    expect(ctr.opened.first.$1, 'https://initial.example/audio.m4s');
+    expect(ctr.opened.first.$2, isFalse);
+    expect(adapter.playUrlRequestCount, 0);
+
+    await ctr.onMediaError('Failed to open https://initial.example/audio.m4s');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+
+    expect(adapter.playUrlRequestCount, 1);
+    expect(ctr.opened.length, 2);
+    expect(ctr.opened[1].$1, cosovUrl);
+    expect(ctr.opened[1].$2, isTrue);
+  });
+
+  test(
+    'retries deduplicated candidates and resets state when all fail',
+    () async {
+      VideoUtils.cdnService = CDNService.ali;
+      VideoUtils.disableAudioCDN = false;
+      final adapter = _FakeGrpcAdapter(
+        (options, req) => _FakeGrpcAdapter._grpcResponse(
+          _playlistResp([_detailItem(oid, cid, 'audio')]),
+        ),
+        playUrlResponse: () => _playUrlResp([
+          DashItem(
+            id: 30280,
+            baseUrl: cosovUrl,
+            backupUrl: [akamaiUrl, cosovUrl],
+          ),
+        ]),
+      );
+      Request.dio.httpClientAdapter = adapter;
+
+      final ctr = await mountController(
+        id: null,
+        from: PlaylistSource.UP_ARCHIVE,
+        extraId: null,
+      );
+      final primary = Uri.parse(
+        cosovUrl,
+      ).replace(host: CDNService.ali.host, port: 443).toString();
+      expect(ctr.opened.length, 1);
+      expect(ctr.opened[0].$1, primary);
+
+      await ctr.onMediaError('primary failed');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(ctr.opened.length, 2);
+      expect(ctr.opened[1].$1, cosovUrl);
+
+      await ctr.onMediaError('mirror failed');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(ctr.opened.length, 3);
+      expect(ctr.opened[2].$1, akamaiUrl);
+
+      ctr.position.value = 10;
+      ctr.duration.value = 20;
+      await ctr.onMediaError('akamai failed');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(ctr.opened.length, 3);
+      expect(adapter.playUrlRequestCount, 1);
+      expect(ctr.position.value, 0);
+      expect(ctr.duration.value, 0);
+      expect(ctr.playerStatus, PlayerStatus.paused);
+
+      await ctr.onMediaError('late error');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(ctr.opened.length, 3);
+    },
+  );
+
+  test(
+    'stale errors after switching track do not trigger old fallback',
+    () async {
+      final adapter = _FakeGrpcAdapter(
+        (options, req) => _FakeGrpcAdapter._grpcResponse(
+          _playlistResp([
+            _detailItem(oid, cid, 'first'),
+            _detailItem(12345, 67890, 'second'),
+          ]),
+        ),
+        playUrlResponse: () => _playUrlResp([
+          DashItem(id: 30280, baseUrl: cosovUrl, backupUrl: [akamaiUrl]),
+        ]),
+      );
+      Request.dio.httpClientAdapter = adapter;
+
+      final ctr = await mountController(
+        audioUrl: 'https://initial.example/audio.m4s',
+      );
+      expect(ctr.opened.length, 1);
+
+      ctr
+        ..onPlayerError('Failed to open old url')
+        ..playIndex(1);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      expect(adapter.playUrlRequestCount, 1);
+      expect(ctr.opened.length, 2);
+      expect(ctr.opened[1].$1, cosovUrl);
+    },
+  );
+
+  test('ignores non-fatal player warnings during active playback', () async {
+    final adapter = _FakeGrpcAdapter(
+      (options, req) => _FakeGrpcAdapter._grpcResponse(
+        _playlistResp([_detailItem(oid, cid, 'audio')]),
+      ),
+      playUrlResponse: () => _playUrlResp([
+        DashItem(id: 30280, baseUrl: cosovUrl, backupUrl: [akamaiUrl]),
+      ]),
+    );
+    Request.dio.httpClientAdapter = adapter;
+
+    final ctr = await mountController(
+      audioUrl: 'https://initial.example/audio.m4s',
+    );
+    ctr.duration.value = 120;
+    ctr.position.value = 15;
+
+    ctr
+      ..onPlayerError('ao/opensles: buffer underrun')
+      ..onPlayerError('error running command');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+
+    expect(adapter.playUrlRequestCount, 0);
+    expect(ctr.opened.length, 1);
+    expect(ctr.position.value, 15);
+    expect(ctr.duration.value, 120);
+  });
+
+  test('stale errors after close do not trigger fallback', () async {
+    final adapter = _FakeGrpcAdapter(
+      (options, req) => _FakeGrpcAdapter._grpcResponse(
+        _playlistResp([_detailItem(oid, cid, 'audio')]),
+      ),
+      playUrlResponse: () => _playUrlResp([
+        DashItem(id: 30280, baseUrl: cosovUrl, backupUrl: [akamaiUrl]),
+      ]),
+    );
+    Request.dio.httpClientAdapter = adapter;
+
+    final ctr = await mountController(
+      audioUrl: 'https://initial.example/audio.m4s',
+    );
+    expect(ctr.opened.length, 1);
+
+    ctr.onPlayerError('Failed to open old url');
+    ctr.onDelete();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+
+    expect(adapter.playUrlRequestCount, 0);
+    expect(ctr.opened.length, 1);
   });
 }

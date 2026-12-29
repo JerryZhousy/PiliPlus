@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:PiliPlus/common/widgets/dialog/simple_dialog_option.dart';
 import 'package:PiliPlus/grpc/audio.dart';
 import 'package:PiliPlus/grpc/bilibili/app/listener/v1.pb.dart'
@@ -11,6 +13,7 @@ import 'package:PiliPlus/grpc/bilibili/app/listener/v1.pb.dart'
         ResponseUrl;
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/pages/audio/base_controller.dart';
 import 'package:PiliPlus/pages/common/common_intro_controller.dart'
     show FavMixin;
@@ -63,11 +66,22 @@ class OnlineAudioController extends GetxController
   String? _next;
   bool get reachStart => _prev == null;
 
+  int _sessionId = 0;
+  int _playUrlRequestId = 0;
+  final List<String> _candidateUrls = [];
+  bool _grpcForCandidates = true;
+  bool _fromInitialAudioUrl = false;
+  bool _initialFallbackQueried = false;
+  bool _playbackFailed = false;
+  bool _queryingPlayUrl = false;
+  bool _handlingMediaError = false;
+
   ListOrder order = .ORDER_NORMAL;
 
   @override
   void onInit() {
     super.onInit();
+    cacheAudioQa = Pref.defaultAudioQa;
     final args = Get.arguments;
     oid = Int64(args['oid']);
     final id = args['id'];
@@ -86,7 +100,7 @@ class OnlineAudioController extends GetxController
     final hasAudioUrl = audioUrl != null && audioUrl.isNotEmpty;
     if (hasAudioUrl) {
       _querySponsorBlock();
-      onOpenMedia(audioUrl, grpc: args['grpc'] ?? false);
+      _openInitialAudioUrl(audioUrl, grpc: args['grpc'] ?? false);
     }
     ConnectivityUtils.isWiFi.then((isWiFi) {
       cacheAudioQa = isWiFi ? Pref.defaultAudioQa : Pref.defaultAudioQaCellular;
@@ -190,44 +204,185 @@ class OnlineAudioController extends GetxController
   }
 
   Future<bool> _queryPlayUrl() async {
+    cancelPendingMediaOpen();
+    final session = ++_sessionId;
+    _candidateUrls.clear();
+    _fromInitialAudioUrl = false;
+    _initialFallbackQueried = false;
+    _playbackFailed = false;
+    _queryingPlayUrl = true;
+    final requestId = ++_playUrlRequestId;
     _querySponsorBlock();
-    final res = await AudioGrpc.audioPlayUrl(
-      itemType: itemType,
-      oid: oid,
-      subId: subId,
-    );
-    if (res case Success(:final response)) {
-      _onPlay(response);
-      return true;
-    } else {
-      res.toast();
-      return false;
+    try {
+      final res = await AudioGrpc.audioPlayUrl(
+        itemType: itemType,
+        oid: oid,
+        subId: subId,
+      );
+      if (isClosed || requestId != _playUrlRequestId) return false;
+      if (res case Success(:final response)) {
+        final opened = _onPlay(response, session);
+        if (!opened) {
+          await _failPlayback(session);
+        }
+        return opened;
+      } else {
+        res.toast();
+        await _failPlayback(session, showToast: false);
+        return false;
+      }
+    } finally {
+      if (requestId == _playUrlRequestId) {
+        _queryingPlayUrl = false;
+      }
     }
   }
 
-  void _onPlay(PlayURLResp data) {
+  void _openInitialAudioUrl(String url, {required bool grpc}) {
+    final session = ++_sessionId;
+    _queryingPlayUrl = false;
+    _openCandidates(
+      [url],
+      grpc: grpc,
+      session: session,
+      fromInitialAudioUrl: true,
+    );
+  }
+
+  bool _onPlay(PlayURLResp data, int session) {
     final PlayInfo? playInfo = data.playerInfo.values.firstOrNull;
     if (playInfo != null) {
       if (playInfo.hasPlayDash()) {
         final playDash = playInfo.playDash;
         final audios = playDash.audio;
         if (audios.isEmpty) {
-          return;
+          return false;
         }
         position.value = 0;
-        final audio = audios.findTargetMedia((e) => e.id, cacheAudioQa);
-        onOpenMedia(VideoUtils.getCdnUrl(audio.playUrls));
+        final preferredRank = AudioQuality.fromCode(cacheAudioQa).rank;
+        final audio = audios.findTargetMedia(
+          (e) => AudioQuality.fromCode(e.id).rank,
+          preferredRank,
+        );
+        return _openCandidates(
+          _buildCandidates(audio.playUrls),
+          grpc: true,
+          session: session,
+        );
       } else if (playInfo.hasPlayUrl()) {
         final playUrl = playInfo.playUrl;
         final durls = playUrl.durl;
         if (durls.isEmpty) {
-          return;
+          return false;
         }
         final durl = durls.first;
         position.value = 0;
-        onOpenMedia(VideoUtils.getCdnUrl(durl.playUrls));
+        return _openCandidates(
+          _buildCandidates(durl.playUrls),
+          grpc: true,
+          session: session,
+        );
       }
     }
+    return false;
+  }
+
+  Iterable<String> _buildCandidates(Iterable<String> playUrls) sync* {
+    final urls = playUrls.where((e) => e.isNotEmpty).toList();
+    if (urls.isEmpty) return;
+    yield VideoUtils.getCdnUrl(urls, isAudio: true);
+    yield* urls;
+  }
+
+  bool _openCandidates(
+    Iterable<String> urls, {
+    required bool grpc,
+    required int session,
+    bool fromInitialAudioUrl = false,
+  }) {
+    if (isClosed || session != _sessionId) return false;
+    final unique = <String>[];
+    final seen = <String>{};
+    for (final url in urls) {
+      if (url.isNotEmpty && seen.add(url)) {
+        unique.add(url);
+      }
+    }
+    _candidateUrls
+      ..clear()
+      ..addAll(unique);
+    _grpcForCandidates = grpc;
+    _fromInitialAudioUrl = fromInitialAudioUrl;
+    _initialFallbackQueried = false;
+    _playbackFailed = false;
+    if (unique.isEmpty) return false;
+    _openNextCandidate(session);
+    return true;
+  }
+
+  void _openNextCandidate(int session) {
+    if (isClosed || session != _sessionId || _candidateUrls.isEmpty) return;
+    final url = _candidateUrls.removeAt(0);
+    unawaited(_openCandidateUrl(url, session));
+  }
+
+  Future<void> _openCandidateUrl(String url, int session) async {
+    try {
+      await openMediaUrl(url, grpc: _grpcForCandidates);
+    } catch (_) {
+      if (isClosed || session != _sessionId) return;
+      if (_candidateUrls.isNotEmpty) {
+        _openNextCandidate(session);
+      } else {
+        await _handleExhausted(session);
+      }
+    }
+  }
+
+  @override
+  Future<void> onMediaError(String error) async {
+    if (isClosed || _playbackFailed || _queryingPlayUrl) return;
+    final session = _sessionId;
+    if (_handlingMediaError) return;
+    _handlingMediaError = true;
+    try {
+      if (_candidateUrls.isNotEmpty) {
+        _openNextCandidate(session);
+        return;
+      }
+      await _handleExhausted(session);
+    } finally {
+      _handlingMediaError = false;
+    }
+  }
+
+  Future<void> _handleExhausted(int session) async {
+    if (isClosed || session != _sessionId) return;
+    if (_fromInitialAudioUrl && !_initialFallbackQueried) {
+      _initialFallbackQueried = true;
+      _fromInitialAudioUrl = false;
+      await _queryPlayUrl();
+      return;
+    }
+    await _failPlayback(session);
+  }
+
+  Future<void> _failPlayback(int session, {bool showToast = true}) async {
+    if (isClosed || session != _sessionId) return;
+    _playbackFailed = true;
+    _candidateUrls.clear();
+    _fromInitialAudioUrl = false;
+    _initialFallbackQueried = true;
+    if (showToast && Get.overlayContext != null) {
+      SmartDialog.showToast('音频播放失败，请稍后重试');
+    }
+    await onPause();
+    position.value = 0;
+    duration.value = 0;
+    stopStatusTimer();
+    playerStatus = .paused;
+    animController.reverse();
+    updatePlaybackState();
   }
 
   @override
@@ -475,6 +630,7 @@ class OnlineAudioController extends GetxController
           final nextPart = parts[nextIndex];
           oid = nextPart.oid;
           this.subId = [nextPart.subId];
+          start = null;
           _queryPlayUrl().then((res) {
             if (res) {
               videoDetailController = null;
@@ -508,6 +664,7 @@ class OnlineAudioController extends GetxController
         subId ??
         (item.subId.isNotEmpty ? item.subId : [audioItem.parts.first.subId]);
     itemType = item.itemType;
+    start = null;
     _queryPlayUrl().then((res) {
       if (res) {
         videoDetailController = null;
@@ -554,6 +711,19 @@ class OnlineAudioController extends GetxController
       order = value;
       _queryPlayList(isInit: true);
     }
+  }
+
+  @override
+  void onClose() {
+    _sessionId++;
+    _playUrlRequestId++;
+    _candidateUrls.clear();
+    _fromInitialAudioUrl = false;
+    _initialFallbackQueried = true;
+    _playbackFailed = true;
+    _queryingPlayUrl = false;
+    _handlingMediaError = false;
+    super.onClose();
   }
 }
 
