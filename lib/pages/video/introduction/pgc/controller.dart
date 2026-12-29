@@ -180,6 +180,17 @@ class PgcIntroController extends CommonIntroController {
                 );
               },
             ),
+          if (PlatformUtils.isMobile)
+            DialogOption(
+              child: const Text(
+                '在Bilibili中打开',
+                style: TextStyle(fontSize: 14),
+              ),
+              onPressed: () {
+                Get.back();
+                ShareUtils.openInBilibili(videoUrl);
+              },
+            ),
           if (isLogin)
             DialogOption(
               child: const Text('分享至动态', style: TextStyle(fontSize: 14)),

@@ -5,10 +5,16 @@ import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/rendering.dart' show Rect;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 abstract final class ShareUtils {
+  static const _openBilibiliChannel = MethodChannel(
+    'com.example.piliplus/open_bilibili',
+  );
+
   static bool? _isIpad;
   static Future<bool> get isIpad async {
     if (!Platform.isIOS) return false;
@@ -36,6 +42,42 @@ abstract final class ShareUtils {
       );
     } catch (e) {
       SmartDialog.showToast(e.toString());
+    }
+  }
+
+  static Future<void> openInBilibili(String url, {String? schemeUrl}) async {
+    if (Platform.isAndroid) {
+      try {
+        final opened = await _openBilibiliChannel.invokeMethod<bool>(
+          'openInBilibili',
+          {'url': url, 'schemeUrl': schemeUrl},
+        );
+        if (opened != true) {
+          SmartDialog.showToast('未检测到哔哩哔哩官方客户端');
+        }
+      } catch (e) {
+        SmartDialog.showToast(e.toString());
+      }
+      return;
+    }
+    if (Platform.isIOS) {
+      try {
+        var opened = await launchUrl(
+          Uri.parse(url),
+          mode: LaunchMode.externalNonBrowserApplication,
+        );
+        if (!opened && schemeUrl != null && schemeUrl.isNotEmpty) {
+          opened = await launchUrl(
+            Uri.parse(schemeUrl),
+            mode: LaunchMode.externalApplication,
+          );
+        }
+        if (!opened) {
+          SmartDialog.showToast('未检测到哔哩哔哩官方客户端');
+        }
+      } catch (e) {
+        SmartDialog.showToast(e.toString());
+      }
     }
   }
 }

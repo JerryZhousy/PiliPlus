@@ -80,6 +80,7 @@
 		<array>
 			<string>https</string>
 			<string>http</string>
+			<string>bilibili</string>
 		</array>
 		<!-- Add Scheme related information -->
 		<key>CFBundleURLTypes</key>

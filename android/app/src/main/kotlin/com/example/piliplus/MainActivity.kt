@@ -80,6 +80,63 @@ class MainActivity : AudioServiceActivity() {
                 result.error("INSTALL_FAILED", e.message, null)
             }
         }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.example.piliplus/open_bilibili",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "openInBilibili") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+
+            val url = call.argument<String>("url")
+            val schemeUrl = call.argument<String>("schemeUrl")
+            if (url.isNullOrEmpty() && schemeUrl.isNullOrEmpty()) {
+                result.success(false)
+                return@setMethodCallHandler
+            }
+
+            val candidates = mutableListOf<String>()
+            if (!url.isNullOrEmpty()) {
+                val scheme = Uri.parse(url).scheme?.lowercase()
+                if (scheme == "http" || scheme == "https" || scheme == "bilibili") {
+                    candidates.add(url)
+                }
+            }
+            if (!schemeUrl.isNullOrEmpty() && schemeUrl != url) {
+                candidates.add(schemeUrl)
+            }
+            if (candidates.isEmpty()) {
+                result.success(false)
+                return@setMethodCallHandler
+            }
+
+            val packages = listOf(
+                "tv.danmaku.bili",
+                "com.bilibili.app.in",
+                "com.bilibili.app.blue",
+                "tv.danmaku.bilibilihd",
+            )
+            for (pkg in packages) {
+                for (candidate in candidates) {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(candidate)).apply {
+                            setPackage(pkg)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (intent.resolveActivity(packageManager) != null) {
+                            startActivity(intent)
+                            result.success(true)
+                            return@setMethodCallHandler
+                        }
+                    } catch (_: Exception) {
+                        // 尝试下一个候选 URI 或客户端包名
+                    }
+                }
+            }
+            result.success(false)
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

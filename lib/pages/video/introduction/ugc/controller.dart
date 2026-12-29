@@ -377,6 +377,21 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
                 );
               },
             ),
+          if (PlatformUtils.isMobile)
+            ListTile(
+              dense: true,
+              title: const Text(
+                '在Bilibili中打开',
+                style: TextStyle(fontSize: 14),
+              ),
+              onTap: () {
+                Get.back();
+                ShareUtils.openInBilibili(
+                  videoUrl,
+                  schemeUrl: 'bilibili://video/$bvid',
+                );
+              },
+            ),
           if (isLogin)
             ListTile(
               dense: true,

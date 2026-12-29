@@ -37,6 +37,7 @@ import 'package:PiliPlus/utils/extension/scroll_controller_ext.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
 import 'package:PiliPlus/utils/num_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/reply_scheme_helper.dart';
 import 'package:PiliPlus/utils/share_utils.dart';
 import 'package:PiliPlus/utils/utils.dart';
@@ -344,6 +345,18 @@ class _ArticlePageState extends CommonDynPageState<ArticlePage>
               ],
             ),
           ),
+          if (PlatformUtils.isMobile)
+            PopupMenuItem(
+              onTap: () => ShareUtils.openInBilibili(controller.url),
+              child: const Row(
+                spacing: 10,
+                mainAxisSize: .min,
+                children: [
+                  Icon(Icons.open_in_new, size: 19),
+                  Text('在Bilibili中打开'),
+                ],
+              ),
+            ),
           PopupMenuItem(
             onTap: () => Utils.copyText(controller.url),
             child: const Row(

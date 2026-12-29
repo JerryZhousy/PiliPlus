@@ -23,6 +23,7 @@ import 'package:PiliPlus/utils/extension/context_ext.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/request_utils.dart';
 import 'package:PiliPlus/utils/share_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -267,6 +268,22 @@ class AuthorPanel extends StatelessWidget {
                 },
                 minLeadingWidth: 0,
               ),
+              if (PlatformUtils.isMobile)
+                ListTile(
+                  title: const Text(
+                    '在Bilibili中打开',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  leading: const Icon(Icons.open_in_new, size: 19),
+                  minLeadingWidth: 0,
+                  onTap: () {
+                    Get.back();
+                    ShareUtils.openInBilibili(
+                      '${HttpString.opusBaseUrl}/${item.idStr}',
+                      schemeUrl: 'bilibili://opus/${item.idStr}',
+                    );
+                  },
+                ),
               if (BiliUtils.isDynOrArticle(commentType) &&
                   item.modules.moduleDynamic?.major?.blocked == null)
                 ListTile(

@@ -375,11 +375,19 @@ class OnlineAudioController extends GetxController
               PageUtils.launchURL(audioUrl);
             },
           ),
-          if (PlatformUtils.isMobile)
+          if (PlatformUtils.isMobile) ...[
             DialogOption(
               onPressed: _onShareUrl,
               child: const Text('分享视频'),
             ),
+            DialogOption(
+              onPressed: () {
+                Get.back();
+                ShareUtils.openInBilibili(audioUrl);
+              },
+              child: const Text('在Bilibili中打开'),
+            ),
+          ],
           DialogOption(
             onPressed: () => _onShareToDyn(context),
             child: const Text('分享至动态'),

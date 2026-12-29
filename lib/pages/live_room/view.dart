@@ -618,6 +618,22 @@ class _LiveRoomPageState extends State<LiveRoomPage>
           ],
         ),
       ),
+    if (PlatformUtils.isMobile)
+      PopupMenuItem(
+        height: 40,
+        onTap: () => ShareUtils.openInBilibili(
+          liveController.liveUrl,
+          schemeUrl: 'bilibili://live/${liveController.roomId}',
+        ),
+        child: const Row(
+          spacing: 10,
+          mainAxisSize: .min,
+          children: [
+            Icon(Icons.open_in_new, size: 19),
+            Text('在Bilibili中打开'),
+          ],
+        ),
+      ),
     if (liveController.roomInfoH5.value != null)
       PopupMenuItem(
         height: 40,
