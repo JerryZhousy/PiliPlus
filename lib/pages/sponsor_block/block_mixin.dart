@@ -9,6 +9,7 @@ import 'package:PiliPlus/models/common/sponsor_block/segment_model.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
 import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
+import 'package:PiliPlus/utils/danmaku_ad_detector.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:easy_debounce/easy_throttle.dart';
@@ -23,6 +24,7 @@ mixin BlockConfigMixin {
   late final pgcSkipType = Pref.pgcSkipType;
   late final enablePgcSkip = pgcSkipType != SkipType.disable;
   late final enableSponsorBlock = Pref.enableSponsorBlock;
+  late final blockDanmakuDetect = Pref.blockDanmakuDetect;
   late final enableBlock = enableSponsorBlock || enablePgcSkip;
   late final blockColor = Pref.blockColor;
   late final blockLimit = Pref.blockLimit * 1000;
@@ -38,6 +40,7 @@ mixin BlockConfigMixin {
 mixin BlockMixin on GetxController {
   static const _prebufferLeadMs = 10000;
   static const _prebufferChainGapMs = 1000;
+  static const _danmakuPopupLeadMs = 5000;
 
   int? _lastBlockPos;
   BlockConfigMixin get blockConfig;
@@ -97,16 +100,30 @@ mixin BlockMixin on GetxController {
       _lastBlockPos = currentPos;
       final msPos = position.inMilliseconds;
       for (final SegmentModel item in _segmentList) {
-        final shouldAutoSkip =
+        final shouldPrebuffer =
+            item.isDanmakuDetected ||
             item.skipType == SkipType.alwaysSkip ||
             (item.skipType == SkipType.skipOnce && !item.hasSkipped);
-        if (shouldAutoSkip &&
+        if (shouldPrebuffer &&
             msPos >= item.segment.$1 - _prebufferLeadMs &&
             msPos < item.segment.$1) {
           _maybePrebuffer(item);
         }
       }
       for (SegmentModel item in _segmentList) {
+        if (item.isDanmakuDetected) {
+          if (msPos >= item.segment.$1 - _danmakuPopupLeadMs &&
+              msPos < item.segment.$2) {
+            if (!item.hasSkipped) {
+              item.hasSkipped = true;
+              _maybePrebuffer(item);
+              onAddItem(item);
+            }
+          } else {
+            item.hasSkipped = false;
+          }
+          continue;
+        }
         // if (kDebugMode) {
         //   debugPrint(
         //       '${position.inSeconds},,${item.segment.first},,${item.segment.second},,${item.skipType.name},,${item.hasSkipped}');
@@ -144,48 +161,68 @@ mixin BlockMixin on GetxController {
     }
   }
 
+  void _rebuildSegmentProgressList(num? duration) {
+    if (duration == null || duration <= 0) return;
+    segmentProgressList.assignAll(
+      _segmentList.map((e) {
+        final start = (e.segment.$1 / duration).clamp(0.0, 1.0);
+        final end = (e.segment.$2 / duration).clamp(0.0, 1.0);
+        final baseColor = blockConfig._getColor(e.segmentType);
+        return Segment(
+          start: start,
+          end: end,
+          color: e.isDanmakuDetected
+              ? baseColor.withValues(alpha: 0.45)
+              : baseColor,
+        );
+      }),
+    );
+  }
+
   void handleSBData(List<SegmentItemModel> list) {
     if (isClosed) return;
 
     if (list.isNotEmpty) {
       try {
-        final duration = list.first.videoDuration ?? timeLength!;
+        final duration = list.first.videoDuration ?? timeLength;
+        final addedCommunity = list
+            .where(
+              (item) =>
+                  blockConfig.enableList.contains(item.category) &&
+                  item.segment[1] >= item.segment[0],
+            )
+            .map(
+              (item) {
+                final segmentModel = SegmentModel.fromItemModel(
+                  item,
+                  isBlock ? blockConfig : null,
+                );
+                if (segmentModel.segment == const (0, 0)) {
+                  videoLabel?.value +=
+                      '${videoLabel!.value.isNotEmpty ? '/' : ''}${segmentModel.segmentType.title}';
+                }
+
+                return segmentModel;
+              },
+            )
+            .toList(growable: false);
+
         // segmentList
-        _segmentList.addAll(
-          list
-              .where(
-                (item) =>
-                    blockConfig.enableList.contains(item.category) &&
-                    item.segment[1] >= item.segment[0],
-              )
-              .map(
-                (item) {
-                  final segmentModel = SegmentModel.fromItemModel(
-                    item,
-                    isBlock ? blockConfig : null,
-                  );
-                  if (segmentModel.segment == const (0, 0)) {
-                    videoLabel?.value +=
-                        '${videoLabel!.value.isNotEmpty ? '/' : ''}${segmentModel.segmentType.title}';
-                  }
+        _segmentList.addAll(addedCommunity);
+        if (addedCommunity.isNotEmpty) {
+          _segmentList.removeWhere(
+            (e) =>
+                e.isDanmakuDetected &&
+                addedCommunity.any(
+                  (c) =>
+                      e.segment.$1 < c.segment.$2 &&
+                      e.segment.$2 > c.segment.$1,
+                ),
+          );
+        }
 
-                  return segmentModel;
-                },
-              ),
-        );
-
-        // _segmentProgressList
-        segmentProgressList.addAll(
-          _segmentList.map((e) {
-            double start = (e.segment.$1 / duration).clamp(0.0, 1.0);
-            double end = (e.segment.$2 / duration).clamp(0.0, 1.0);
-            return Segment(
-              start: start,
-              end: end,
-              color: blockConfig._getColor(e.segmentType),
-            );
-          }),
-        );
+        // segmentProgressList
+        _rebuildSegmentProgressList(duration);
 
         if (_blockListener == null && (autoPlay || preInitPlayer)) {
           initSkip();
@@ -193,6 +230,87 @@ mixin BlockMixin on GetxController {
       } catch (e) {
         if (kDebugMode) debugPrint('failed to parse sponsorblock: $e');
       }
+    }
+  }
+
+  /// Syncs locally detected danmaku ad candidates into [_segmentList] while
+  /// skipping any range that overlaps confirmed community segments.
+  void syncDanmakuSegments(
+    List<DanmakuAdSegment> detected, {
+    int? videoDurationMs,
+  }) {
+    if (isClosed) return;
+
+    final community = _segmentList
+        .where((e) => !e.isDanmakuDetected)
+        .toList(growable: false);
+    final existingDanmaku = _segmentList
+        .where((e) => e.isDanmakuDetected)
+        .toList(growable: false);
+
+    final nextDanmaku = <SegmentModel>[];
+    final lockedExisting = <SegmentModel>{};
+
+    // Keep candidates the user has already prebuffered, seen, or skipped.
+    for (final existing in existingDanmaku) {
+      if (existing.hasSkipped ||
+          listData.contains(existing) ||
+          _prebufferedUuids.contains(existing.uuid)) {
+        final overlapsCommunity = community.any(
+          (c) =>
+              existing.segment.$1 < c.segment.$2 &&
+              existing.segment.$2 > c.segment.$1,
+        );
+        if (!overlapsCommunity) {
+          nextDanmaku.add(existing);
+          lockedExisting.add(existing);
+        }
+      }
+    }
+
+    for (final seg in detected) {
+      final overlapsCommunity = community.any(
+        (c) => seg.overlaps(c.segment.$1, c.segment.$2),
+      );
+      if (overlapsCommunity) continue;
+
+      final overlapsLocked = lockedExisting.any(
+        (e) => seg.overlaps(e.segment.$1, e.segment.$2),
+      );
+      if (overlapsLocked) continue;
+
+      nextDanmaku.add(
+        SegmentModel(
+          uuid: seg.uuid,
+          segmentType: SegmentType.sponsor,
+          segment: (seg.startMs, seg.endMs),
+          skipType: SkipType.skipManually,
+          isDanmakuDetected: true,
+        ),
+      );
+    }
+
+    var changed = existingDanmaku.length != nextDanmaku.length;
+    if (!changed) {
+      for (var i = 0; i < existingDanmaku.length; i++) {
+        if (existingDanmaku[i].uuid != nextDanmaku[i].uuid) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+
+    _segmentList
+      ..removeWhere((e) => e.isDanmakuDetected)
+      ..addAll(nextDanmaku);
+    _lastBlockPos = null;
+    _rebuildSegmentProgressList(videoDurationMs ?? timeLength);
+
+    if (_blockListener == null &&
+        _segmentList.isNotEmpty &&
+        (autoPlay || preInitPlayer)) {
+      initSkip();
     }
   }
 
@@ -278,11 +396,22 @@ mixin BlockMixin on GetxController {
     }
   }
 
+  /// Override to queue a skipped danmaku-detected segment for submission.
+  void onDanmakuSegmentSkipped(SegmentModel item) {}
+
+  /// Override to clear extra block state when [resetBlock] runs.
+  void onResetBlock() {}
+
   Future<void> onSkip(SegmentModel item, {bool isSkip = true}) async {
     try {
       await onSeek(Duration(milliseconds: item.segment.$2));
       if (isSkip) {
-        _skipToast(item);
+        if (item.isDanmakuDetected) {
+          onDanmakuSegmentSkipped(item);
+          _showBlockToast('已跳过弹幕识别片段，已加入待提交列表');
+        } else {
+          _skipToast(item);
+        }
       } else {
         _showBlockToast('已跳至${item.segmentType.shortTitle}');
       }
@@ -402,7 +531,10 @@ mixin BlockMixin on GetxController {
               (item) => ListTile(
                 onTap: () {
                   Get.back();
-                  if (isBlock) {
+                  if (item.isDanmakuDetected) {
+                    onDanmakuSegmentSkipped(item);
+                    _showBlockToast('已加入待提交列表');
+                  } else if (isBlock) {
                     _showVoteDialog(item);
                   }
                 },
@@ -438,7 +570,7 @@ mixin BlockMixin on GetxController {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      item.skipType.label,
+                      item.isDanmakuDetected ? '弹幕识别' : item.skipType.label,
                       style: const TextStyle(fontSize: 13),
                     ),
                     if (item.segment.$2 != 0)
@@ -493,6 +625,7 @@ mixin BlockMixin on GetxController {
     cancelBlockListener();
     _lastBlockPos = null;
     _prebufferedUuids.clear();
+    onResetBlock();
     videoLabel?.value = '';
     _segmentList.clear();
     segmentProgressList.clear();

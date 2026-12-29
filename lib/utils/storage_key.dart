@@ -219,6 +219,7 @@ abstract final class SettingBoxKey {
       blockServer = 'blockServer',
       blockTrack = 'blockTrack',
       blockPrebuffer = 'blockPrebuffer',
+      blockDanmakuDetect = 'blockDanmakuDetect',
       blockMirrorFallback = 'blockMirrorFallback';
 
   static const String enableShowDanmaku = 'enableShowDanmaku',

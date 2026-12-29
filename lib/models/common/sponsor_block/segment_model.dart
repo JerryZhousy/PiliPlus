@@ -10,11 +10,13 @@ class SegmentModel implements Comparable<SegmentModel> {
     required this.segmentType,
     required this.segment,
     required this.skipType,
+    this.isDanmakuDetected = false,
   });
   final String uuid;
   final SegmentType segmentType;
   final (int, int) segment;
   final SkipType skipType;
+  final bool isDanmakuDetected;
   bool hasSkipped = false;
 
   factory SegmentModel.fromItemModel(

@@ -17,6 +17,7 @@ class PlDanmaku extends StatefulWidget {
   final bool isPipMode;
   final bool isFullScreen;
   final bool isFileSource;
+  final void Function(int cid, List<DanmakuElem> elems)? onRawDanmaku;
 
   const PlDanmaku({
     super.key,
@@ -25,6 +26,7 @@ class PlDanmaku extends StatefulWidget {
     this.isPipMode = false,
     required this.isFullScreen,
     required this.isFileSource,
+    this.onRawDanmaku,
   });
 
   @override
@@ -39,6 +41,19 @@ class _PlDanmakuState extends State<PlDanmaku> {
   late final PlDanmakuController _plDanmakuController;
   DanmakuController<DanmakuExtra>? _controller;
   int latestAddedPosition = -1;
+  int _lastDetectPrefetchSec = -1;
+
+  void _prefetchForDetectIfNeeded(int progressMs) {
+    if (widget.onRawDanmaku == null) return;
+    if (widget.isFileSource) {
+      _plDanmakuController.initFileDmIfNeeded();
+      return;
+    }
+    final sec = progressMs ~/ 1000;
+    if (sec == _lastDetectPrefetchSec) return;
+    _lastDetectPrefetchSec = sec;
+    _plDanmakuController.ensureDanmakuSegment(progressMs);
+  }
 
   @override
   void initState() {
@@ -47,8 +62,10 @@ class _PlDanmakuState extends State<PlDanmaku> {
       widget.cid,
       playerController,
       widget.isFileSource,
+      onRawDanmaku: widget.onRawDanmaku,
     );
-    if (playerController.enableShowDanmaku.value) {
+    if (playerController.enableShowDanmaku.value ||
+        widget.onRawDanmaku != null) {
       if (widget.isFileSource) {
         _plDanmakuController.initFileDmIfNeeded();
       } else {
@@ -65,6 +82,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
   @override
   void didUpdateWidget(PlDanmaku oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _plDanmakuController.onRawDanmaku = widget.onRawDanmaku;
     if (oldWidget.notFullscreen != widget.notFullscreen &&
         !DanmakuOptions.sameFontScale) {
       _controller?.updateOption(
@@ -75,7 +93,19 @@ class _PlDanmakuState extends State<PlDanmaku> {
       );
     }
     if (widget.cid != oldWidget.cid) {
+      latestAddedPosition = -1;
+      _lastDetectPrefetchSec = -1;
       _plDanmakuController.reset(widget.cid);
+      if (playerController.enableShowDanmaku.value ||
+          widget.onRawDanmaku != null) {
+        if (widget.isFileSource) {
+          _plDanmakuController.initFileDmIfNeeded();
+        } else {
+          _plDanmakuController.queryDanmaku(
+            DmUtils.calcSegment(playerController.positionInMilliseconds),
+          );
+        }
+      }
     }
   }
 
@@ -92,6 +122,8 @@ class _PlDanmakuState extends State<PlDanmaku> {
 
   @pragma('vm:notify-debugger-on-exception')
   void videoPositionListen(Duration position) {
+    _prefetchForDetectIfNeeded(position.inMilliseconds);
+
     if (_controller == null || !playerController.enableShowDanmaku.value) {
       return;
     }

@@ -41,6 +41,7 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
   String _blockServer = Pref.blockServer;
   bool _blockTrack = Pref.blockTrack;
   bool _blockPrebuffer = Pref.blockPrebuffer;
+  bool _blockDanmakuDetect = Pref.blockDanmakuDetect;
   bool _blockMirror = Pref.blockMirrorFallback;
   final _serverStatus = Rxn<bool>();
   final _userInfo = LoadingState<UserInfo>.loading().obs;
@@ -269,6 +270,37 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
           );
         },
       );
+
+  Widget _blockDanmakuDetectItem(
+    TextStyle titleStyle,
+    TextStyle subTitleStyle,
+  ) => Builder(
+    builder: (context) {
+      void update() {
+        _blockDanmakuDetect = !_blockDanmakuDetect;
+        setting.put(SettingBoxKey.blockDanmakuDetect, _blockDanmakuDetect);
+        (context as Element).markNeedsBuild();
+      }
+
+      return ListTile(
+        dense: true,
+        onTap: update,
+        title: Text('弹幕广告识别', style: titleStyle),
+        subtitle: Text(
+          '从原始弹幕中识别聚集的三到四位结束时间戳，提前预缓冲并提示手动跳过；点击跳过后自动加入待提交列表',
+          style: subTitleStyle,
+        ),
+        trailing: Transform.scale(
+          alignment: Alignment.centerRight,
+          scale: 0.8,
+          child: Switch(
+            value: _blockDanmakuDetect,
+            onChanged: (_) => update(),
+          ),
+        ),
+      );
+    },
+  );
 
   Widget _blockToastItem(TextStyle titleStyle) => Builder(
     builder: (context) {
@@ -588,6 +620,10 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
           sliverDivider,
           SliverToBoxAdapter(
             child: _blockPrebufferItem(titleStyle, subTitleStyle),
+          ),
+          sliverDivider,
+          SliverToBoxAdapter(
+            child: _blockDanmakuDetectItem(titleStyle, subTitleStyle),
           ),
           sliverDivider,
           SliverToBoxAdapter(

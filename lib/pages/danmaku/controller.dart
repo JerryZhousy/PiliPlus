@@ -16,11 +16,13 @@ class PlDanmakuController {
   PlDanmakuController(
     this._cid,
     this._plPlayerController,
-    this._isFileSource,
-  ) : _mergeDanmaku = _plPlayerController.mergeDanmaku;
+    this._isFileSource, {
+    this.onRawDanmaku,
+  }) : _mergeDanmaku = _plPlayerController.mergeDanmaku;
 
   final bool _mergeDanmaku;
   final bool _isFileSource;
+  void Function(int cid, List<DanmakuElem> elems)? onRawDanmaku;
   late final _isLogin = Accounts.main.isLogin;
   final PlPlayerController _plPlayerController;
 
@@ -29,12 +31,14 @@ class PlDanmakuController {
   late final Map<int, List<DanmakuElem>> _dmSegMap = HashMap();
 
   void dispose() {
+    onRawDanmaku = null;
     _dmSegMap.clear();
     _requestedSeg.clear();
   }
 
   void reset(int cid) {
     _cid = cid;
+    _fileDmLoaded = false;
     _dmSegMap.clear();
     _requestedSeg.clear();
   }
@@ -46,19 +50,47 @@ class PlDanmakuController {
     if (_requestedSeg.contains(segmentIndex)) {
       return;
     }
+    final reqCid = _cid;
     _requestedSeg.add(segmentIndex);
     final res = await DmGrpc.dmSegMobile(
-      cid: _cid,
+      cid: reqCid,
       segmentIndex: segmentIndex + 1,
     );
+    if (_cid != reqCid) {
+      return;
+    }
 
     if (res case Success(:final response)) {
       if (response.state == 1) {
-        _plPlayerController.dmState.add(_cid);
+        _plPlayerController.dmState.add(reqCid);
       }
+      onRawDanmaku?.call(reqCid, response.elems);
       handleDanmaku(response.elems);
     } else {
       _requestedSeg.remove(segmentIndex);
+    }
+  }
+
+  /// Ensures the danmaku segment for [progress] is fetched, plus the next
+  /// segment when approaching a 6-minute boundary so cross-segment clusters
+  /// are detected before the boundary arrives.
+  void ensureDanmakuSegment(int progress) {
+    if (_isFileSource) {
+      initFileDmIfNeeded();
+      return;
+    }
+    final segmentIndex = DmUtils.calcSegment(progress);
+    if (!_requestedSeg.contains(segmentIndex)) {
+      queryDanmaku(segmentIndex);
+    }
+    final durationMs = _plPlayerController.durationInMilliseconds;
+    final nextSegIndex = segmentIndex + 1;
+    final nearBoundary =
+        progress % DmUtils.segLength >= DmUtils.segLength - 30000;
+    if (nearBoundary &&
+        !_requestedSeg.contains(nextSegIndex) &&
+        (durationMs <= 0 || nextSegIndex * DmUtils.segLength < durationMs)) {
+      queryDanmaku(nextSegIndex);
     }
   }
 
@@ -127,7 +159,10 @@ class PlDanmakuController {
       if (!file.existsSync()) return;
       final bytes = await file.readAsBytes();
       if (bytes.isEmpty) return;
+      final reqCid = _cid;
       final elem = DmSegMobileReply.fromBuffer(bytes).elems;
+      if (_cid != reqCid) return;
+      onRawDanmaku?.call(reqCid, elem);
       handleDanmaku(elem);
     } catch (e, s) {
       Utils.reportError(e, s);

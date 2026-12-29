@@ -9,6 +9,8 @@ import 'package:PiliPlus/common/widgets/progress_bar/segment_progress_bar.dart';
 import 'package:PiliPlus/common/widgets/scaffold/mini_scaffold.dart';
 import 'package:PiliPlus/grpc/bilibili/app/listener/v1.pbenum.dart'
     show PlaylistSource;
+import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart'
+    show DanmakuElem;
 import 'package:PiliPlus/grpc/dm.dart';
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/fav.dart';
@@ -54,6 +56,8 @@ import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
+import 'package:PiliPlus/utils/danmaku_ad_detector.dart';
+import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/extension/nested_scroll_ext.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
@@ -545,6 +549,60 @@ class VideoDetailController extends GetxController
   @override
   void onPrebuffer(Duration target) => plPlayerController.prebufferAt(target);
 
+  final DanmakuAdDetector _danmakuAdDetector = DanmakuAdDetector();
+
+  bool get enableDanmakuAdDetect =>
+      isUgc &&
+      blockConfig.enableSponsorBlock &&
+      blockConfig.blockDanmakuDetect;
+
+  void onRawDanmaku(int dmCid, List<DanmakuElem> elems) {
+    if (isClosed || !enableDanmakuAdDetect || dmCid != cid.value) return;
+    final durationMs = timeLength ?? plPlayerController.durationInMilliseconds;
+    final validDurationMs = durationMs > 0 ? durationMs : null;
+    final added = _danmakuAdDetector.addSamples(
+      elems.map(
+        (e) => DanmakuAdSample(
+          id: e.id.toInt(),
+          progressMs: e.progress,
+          content: e.content,
+        ),
+      ),
+      videoDurationMs: validDurationMs,
+    );
+    if (!added) return;
+    final detected = _danmakuAdDetector.detectSegments(
+      videoDurationMs: validDurationMs,
+    );
+    if (detected.isNotEmpty) {
+      syncDanmakuSegments(detected, videoDurationMs: validDurationMs);
+    }
+  }
+
+  @override
+  void onResetBlock() => _danmakuAdDetector.reset();
+
+  @override
+  void onDanmakuSegmentSkipped(SegmentModel item) {
+    final start = item.segment.$1 / 1000;
+    final end = item.segment.$2 / 1000;
+    final exists = postList.any(
+      (p) =>
+          p.category == SegmentType.sponsor &&
+          (p.segment.first - start).abs() < 1 &&
+          (p.segment.second - end).abs() < 1,
+    );
+    if (!exists) {
+      postList.add(
+        PostSegmentModel(
+          segment: Pair(first: start, second: end),
+          category: SegmentType.sponsor,
+          actionType: ActionType.skip,
+        ),
+      );
+    }
+  }
+
   @override
   Widget buildItem(Object item, Animation<double> animation) {
     final theme = ThemeUtils.theme;
@@ -573,7 +631,9 @@ class VideoDetailController extends GetxController
               padding: const .symmetric(horizontal: 8, vertical: 4),
               fontSize: 14,
               text: item is SegmentModel
-                  ? '跳过: ${item.segmentType.shortTitle}'
+                  ? item.isDanmakuDetected
+                        ? '跳过: 弹幕 ${DurationUtils.formatDuration(item.segment.$1 / 1000)}→${DurationUtils.formatDuration(item.segment.$2 / 1000)}'
+                        : '跳过: ${item.segmentType.shortTitle}'
                   : '上次看到第${(item as int) + 1}P，点击跳转',
               onTap: (_) {
                 if (item is int) {

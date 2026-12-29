@@ -111,4 +111,8 @@ void main() {
       expect(Pref.blockServer, SponsorBlockApi.server);
     });
   });
+
+  test('danmaku ad detection defaults to enabled', () {
+    expect(Pref.blockDanmakuDetect, isTrue);
+  });
 }

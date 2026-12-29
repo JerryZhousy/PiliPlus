@@ -414,6 +414,9 @@ abstract final class Pref {
   static bool get blockPrebuffer =>
       _setting.get(SettingBoxKey.blockPrebuffer, defaultValue: true);
 
+  static bool get blockDanmakuDetect =>
+      _setting.get(SettingBoxKey.blockDanmakuDetect, defaultValue: true);
+
   static bool get blockMirrorFallback =>
       _setting.get(SettingBoxKey.blockMirrorFallback, defaultValue: true);
 
