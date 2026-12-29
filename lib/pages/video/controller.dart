@@ -542,6 +542,8 @@ class VideoDetailController extends GetxController
       defaultST?.inMilliseconds ?? plPlayerController.positionInMilliseconds;
   @override
   Future<void> onSeek(Duration duration) => plPlayerController.seekTo(duration);
+  @override
+  void onPrebuffer(Duration target) => plPlayerController.prebufferAt(target);
 
   @override
   Widget buildItem(Object item, Animation<double> animation) {
@@ -715,6 +717,13 @@ class VideoDetailController extends GetxController
     return null;
   }
 
+  static String? _indexRangeOf(BaseItem? item) {
+    final base = item?.segmentBase;
+    if (base == null) return null;
+    final raw = base['indexRange'] ?? base['index_range'];
+    return raw is String && raw.isNotEmpty ? raw : null;
+  }
+
   // 剧集加速 (thread-ripper 2026.10.8.1): episodes go through the proxy unless
   // switched off; DRM and preview-only episodes never do.
   bool get _ripperEpisodeAllowed =>
@@ -728,6 +737,13 @@ class VideoDetailController extends GetxController
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
     seek ??= getFirstSegment();
+    final matchedAudio = data.dash?.audio
+        ?.where(
+          (item) =>
+              item.id == currentAudioQa?.code &&
+              audioUrl == VideoUtils.getCdnUrl(item.playUrls, isAudio: true),
+        )
+        .firstOrNull;
     await plPlayerController.setDataSource(
       isFileSource
           ? FileSource.fromEntry(entry)
@@ -740,16 +756,9 @@ class VideoDetailController extends GetxController
                       videoUrl == VideoUtils.getCdnUrl(firstVideo.playUrls)
                   ? firstVideo.playUrls.toList()
                   : null,
-              audioCandidates: data.dash?.audio
-                  ?.where(
-                    (item) =>
-                        item.id == currentAudioQa?.code &&
-                        audioUrl ==
-                            VideoUtils.getCdnUrl(item.playUrls, isAudio: true),
-                  )
-                  .firstOrNull
-                  ?.playUrls
-                  .toList(),
+              audioCandidates: matchedAudio?.playUrls.toList(),
+              videoIndexRange: _indexRangeOf(firstVideo),
+              audioIndexRange: _indexRangeOf(matchedAudio),
             ),
       seekTo: seek,
       duration: data.timeLength == null

@@ -40,6 +40,7 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
   bool _blockToast = Pref.blockToast;
   String _blockServer = Pref.blockServer;
   bool _blockTrack = Pref.blockTrack;
+  bool _blockPrebuffer = Pref.blockPrebuffer;
   bool _blockMirror = Pref.blockMirrorFallback;
   final _serverStatus = Rxn<bool>();
   final _userInfo = LoadingState<UserInfo>.loading().obs;
@@ -239,6 +240,35 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
     });
     SmartDialog.showToast('已恢复默认跳过方式');
   }
+
+  Widget _blockPrebufferItem(TextStyle titleStyle, TextStyle subTitleStyle) =>
+      Builder(
+        builder: (context) {
+          void update() {
+            _blockPrebuffer = !_blockPrebuffer;
+            setting.put(SettingBoxKey.blockPrebuffer, _blockPrebuffer);
+            (context as Element).markNeedsBuild();
+          }
+
+          return ListTile(
+            dense: true,
+            onTap: update,
+            title: Text('预缓冲跳过目标', style: titleStyle),
+            subtitle: Text(
+              '跳过片段前预缓冲目标位置内容，减少跳转卡顿（需启用线程撕裂者）',
+              style: subTitleStyle,
+            ),
+            trailing: Transform.scale(
+              alignment: Alignment.centerRight,
+              scale: 0.8,
+              child: Switch(
+                value: _blockPrebuffer,
+                onChanged: (_) => update(),
+              ),
+            ),
+          );
+        },
+      );
 
   Widget _blockToastItem(TextStyle titleStyle) => Builder(
     builder: (context) {
@@ -555,6 +585,10 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
           SliverToBoxAdapter(child: _blockToastItem(titleStyle)),
           sliverDivider,
           SliverToBoxAdapter(child: _blockTrackItem(titleStyle, subTitleStyle)),
+          sliverDivider,
+          SliverToBoxAdapter(
+            child: _blockPrebufferItem(titleStyle, subTitleStyle),
+          ),
           sliverDivider,
           SliverToBoxAdapter(
             child: _blockUserInfo(theme, titleStyle, subTitleStyle),

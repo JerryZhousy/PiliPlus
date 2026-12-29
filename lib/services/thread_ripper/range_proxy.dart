@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'package:PiliPlus/services/thread_ripper/auto_concurrency.dart';
 import 'package:PiliPlus/services/thread_ripper/cdn_resolver.dart';
+import 'package:PiliPlus/services/thread_ripper/sidx_parser.dart';
 
 class RipperRangeProxy {
   RipperRangeProxy({
@@ -212,7 +213,11 @@ class RipperRangeProxy {
     }
   }
 
-  String register(Iterable<String> urls, {bool isAudio = false}) {
+  String register(
+    Iterable<String> urls, {
+    bool isAudio = false,
+    String? indexRange,
+  }) {
     final originals = urls
         .map(Uri.parse)
         .where(RipperCdnResolver.supports)
@@ -231,6 +236,7 @@ class RipperRangeProxy {
           ? candidates
           : originals,
       isAudio: isAudio,
+      indexRange: parseByteRange(indexRange),
     );
   }
 
@@ -239,6 +245,7 @@ class RipperRangeProxy {
     List<Uri> urls, {
     List<Uri>? originals,
     bool isAudio = false,
+    (int, int)? indexRange,
   }) {
     if (_closed || _server == null || urls.isEmpty) {
       throw StateError('No download session or media candidates');
@@ -256,8 +263,212 @@ class RipperRangeProxy {
         originals: originals,
       ),
       isAudio,
+      indexRange: indexRange,
     );
     return 'http://127.0.0.1:$_port$id';
+  }
+
+  static const _videoPrefetchBytes = 4 * 1024 * 1024;
+  static const _audioPrefetchBytes = 512 * 1024;
+  static const _videoPrefetchChunkBytes = 1024 * 1024;
+  static const _audioPrefetchChunkBytes = 256 * 1024;
+  static const _maxPrefetchesPerTrack = 2;
+  static const _maxSidxBytes = 512 * 1024;
+  static const _prefetchPriority = 10;
+
+  /// Prebuffers media bytes starting at the subsegment containing [target] for
+  /// every registered track that exposes a flat ISO BMFF `sidx` index.
+  ///
+  /// Requests run at low priority on a single normal slot per track so active
+  /// playback and rescue slots are never starved.
+  void prefetchTime(Duration target) {
+    if (_closed || target <= Duration.zero) return;
+    for (final track in _tracks.values.toList()) {
+      unawaited(_prefetchTrack(track, target));
+    }
+  }
+
+  /// Cancels in-flight prebuffers and drops cached prebuffer bytes.
+  void cancelPrefetch() {
+    for (final track in _tracks.values) {
+      for (final entry in track.prefetches.toList()) {
+        entry.job?.cancel();
+      }
+      track.prefetches.clear();
+    }
+  }
+
+  Future<SegmentIndex?> _ensureSidx(_Track track) {
+    if (track.sidxLoaded) return Future.value(track.sidx);
+    return track.sidxLoading ??= _loadSidx(track).whenComplete(() {
+      track.sidxLoading = null;
+    });
+  }
+
+  Future<SegmentIndex?> _loadSidx(_Track track) async {
+    try {
+      final head = track.headBytes;
+      final range = track.indexRange ?? (head != null ? findSidxRange(head) : null);
+      if (range == null) {
+        track.sidxLoaded = true;
+        return null;
+      }
+      final (sidxStart, sidxEnd) = range;
+      final length = sidxEnd - sidxStart + 1;
+      if (sidxStart < 0 || length < 28 || length > _maxSidxBytes) {
+        track.sidxLoaded = true;
+        return null;
+      }
+      Uint8List box;
+      if (head != null && sidxEnd < head.length) {
+        box = Uint8List.sublistView(head, sidxStart, sidxEnd + 1);
+      } else {
+        if (_closed) return null;
+        final job = _Job();
+        _jobs.add(job);
+        try {
+          final piece = await _download(
+            track,
+            sidxStart,
+            sidxEnd,
+            job,
+            priority: _prefetchPriority,
+          );
+          box = piece.bytes;
+        } finally {
+          job.cancel();
+          _jobs.remove(job);
+        }
+      }
+      track
+        ..sidx = SegmentIndex.parse(box, sidxStart)
+        ..sidxLoaded = true;
+      return track.sidx;
+    } catch (_) {
+      // Transient fetch errors leave sidxLoaded false so a later segment can retry.
+      return null;
+    }
+  }
+
+  Future<void> _prefetchTrack(_Track track, Duration target) async {
+    if (_closed || track.total == null) return;
+    final sidx = await _ensureSidx(track);
+    if (_closed || sidx == null || track.total == null) return;
+    final total = track.total!;
+    final segment = sidx.entryForTime(target);
+    if (segment == null || segment.byteStart >= total) return;
+
+    final start = segment.byteStart;
+    final maxBytes = track.isAudio ? _audioPrefetchBytes : _videoPrefetchBytes;
+    final end = min(total - 1, start + maxBytes - 1);
+    if (end < start) return;
+
+    for (final existing in track.prefetches) {
+      if (existing.error == null &&
+          existing.start <= start &&
+          existing.end >= end) {
+        return;
+      }
+    }
+
+    final entry = _PrefetchEntry(start: start, end: end);
+    final job = _Job();
+    entry.job = job;
+    _jobs.add(job);
+    track.prefetches.add(entry);
+    while (track.prefetches.length > _maxPrefetchesPerTrack) {
+      final oldest = track.prefetches.removeAt(0);
+      oldest.job?.cancel();
+    }
+
+    final chunkSize = track.isAudio
+        ? _audioPrefetchChunkBytes
+        : _videoPrefetchChunkBytes;
+    try {
+      var cursor = start;
+      while (cursor <= end) {
+        job.check();
+        final last = min(end, cursor + chunkSize - 1);
+        final feed = _Feed(cursor);
+        entry.activeFeed = feed;
+        final piece = await _download(
+          track,
+          cursor,
+          last,
+          job,
+          preferred: track.resolver.rangeCandidates(),
+          priority: _prefetchPriority,
+          feed: feed,
+        );
+        job.check();
+        if (piece.total != total) {
+          throw const HttpException('Resource changed');
+        }
+        entry
+          ..appendCompleted(piece.bytes)
+          ..activeFeed = null;
+        feed.finish();
+        cursor = last + 1;
+      }
+      entry.finish();
+    } catch (error) {
+      entry.error = error;
+      entry.activeFeed?.finish();
+      entry.activeFeed = null;
+      if (identical(entry.job, job)) {
+        track.prefetches.remove(entry);
+      }
+    } finally {
+      entry.job = null;
+      job.cancel();
+      _jobs.remove(job);
+    }
+  }
+
+  /// Returns any contiguous prebuffered bytes starting at [start] (up to [end]).
+  /// Cancels an overlapping in-flight prefetch so the foreground request takes
+  /// over without downloading the same range twice.
+  Uint8List? _takePrefetchPrefix(_Track track, int start, int end) {
+    _PrefetchEntry? best;
+    var bestLen = 0;
+    for (final entry in track.prefetches.toList()) {
+      if (entry.error != null) continue;
+      if (entry.done && entry.bytes != null) {
+        final cachedEnd = entry.start + entry.bytes!.length - 1;
+        if (start >= entry.start && start <= cachedEnd) {
+          final len = min(end, cachedEnd) - start + 1;
+          if (len > bestLen) {
+            best = entry;
+            bestLen = len;
+          }
+        }
+        continue;
+      }
+      // In-flight prefetch.
+      final avail = entry.availableLength;
+      final availEnd = entry.start + avail - 1;
+      if (avail > 0 && start >= entry.start && start <= availEnd) {
+        final len = min(end, availEnd) - start + 1;
+        if (len > bestLen) {
+          best = entry;
+          bestLen = len;
+        }
+      } else if (avail == 0 && start >= entry.start && start <= entry.end) {
+        // Not received a single byte yet: abort so the high-priority foreground
+        // request starts immediately without duplicate traffic.
+        entry.job?.cancel();
+        track.prefetches.remove(entry);
+      }
+    }
+    if (best == null) return null;
+    if (best.done && best.bytes != null) {
+      final offset = start - best.start;
+      return Uint8List.sublistView(best.bytes!, offset, offset + bestLen);
+    }
+    final bytes = best.sliceFrom(start, bestLen);
+    best.job?.cancel();
+    track.prefetches.remove(best);
+    return bytes;
   }
 
   void close() {
@@ -713,6 +924,9 @@ class RipperRangeProxy {
           metadata: true,
         );
         track.total = probe.total;
+        if (fromStart && track.headBytes == null) {
+          track.headBytes = probe.bytes;
+        }
       }
       final total = track.total!;
       final (start, end) = parseRange(range, total);
@@ -722,34 +936,49 @@ class RipperRangeProxy {
         writeHead(status, end - start + 1, contentRange);
         sentHeaders = true;
       } else {
-        // A bounded window prevents mpv's open-ended ranges from buffering an
-        // entire movie in memory. Flush in file order with socket backpressure.
-        // Sliding bounded window: refill after each emitted piece, without
-        // waiting for the slowest member of a batch. Larger steady-state
-        // pieces amortize overseas request latency; keep the first one small.
-        final headEnd = min(end, start + 64 * 1024 - 1);
-        final head = probe != null && start == 0 && probe.bytes.length > headEnd
-            ? _Piece(
-                Uint8List.sublistView(probe.bytes, 0, headEnd + 1),
-                total,
-                probe.url,
-              )
-            : await _download(
-                track,
-                start,
-                headEnd,
-                job,
-                preferred: track.resolver.rangeCandidates(),
-                startup: true,
-                priority: 220,
-              );
-        job.check();
-        writeHead(status, end - start + 1, contentRange);
-        socket.add(head.bytes);
-        sentHeaders = true;
-        await job.race(socket.flush());
-        var cursor = headEnd + 1;
+        final prefetched = _takePrefetchPrefix(track, start, end);
+        var cursor = start;
+        var written = start;
         var index = 1;
+        Uri? headUrl;
+        if (prefetched != null && prefetched.isNotEmpty) {
+          writeHead(status, end - start + 1, contentRange);
+          socket.add(prefetched);
+          sentHeaders = true;
+          await job.race(socket.flush());
+          cursor = start + prefetched.length;
+          written = cursor;
+        } else {
+          // A bounded window prevents mpv's open-ended ranges from buffering an
+          // entire movie in memory. Flush in file order with socket backpressure.
+          // Sliding bounded window: refill after each emitted piece, without
+          // waiting for the slowest member of a batch. Larger steady-state
+          // pieces amortize overseas request latency; keep the first one small.
+          final headEnd = min(end, start + 64 * 1024 - 1);
+          final head = probe != null && start == 0 && probe.bytes.length > headEnd
+              ? _Piece(
+                  Uint8List.sublistView(probe.bytes, 0, headEnd + 1),
+                  total,
+                  probe.url,
+                )
+              : await _download(
+                  track,
+                  start,
+                  headEnd,
+                  job,
+                  preferred: track.resolver.rangeCandidates(),
+                  startup: true,
+                  priority: 220,
+                );
+          job.check();
+          writeHead(status, end - start + 1, contentRange);
+          socket.add(head.bytes);
+          sentHeaders = true;
+          await job.race(socket.flush());
+          cursor = headEnd + 1;
+          written = cursor;
+          headUrl = head.url;
+        }
         int pieceBudget() {
           final audioBudget = max(
             1,
@@ -763,26 +992,28 @@ class RipperRangeProxy {
         }
 
         var budget = pieceBudget();
-        var preferred = <Uri>[head.url];
+        var preferred = headUrl == null ? <Uri>[] : <Uri>[headUrl];
         var primaries = <Uri>[];
         var batchIndex = 0;
         var size = 64 * 1024;
-        var written = headEnd + 1;
         final pieces = <(_Feed, Future<(_Piece?, Object?, StackTrace?)>)>[];
         void enqueue() {
           if (cursor > end) return;
           if (batchIndex >= primaries.length) {
-            final startupBatch = index <= budget;
+            final startupBatch = headUrl != null && index <= budget;
             preferred = track.resolver.rangeCandidates();
             final proven = startupBatch
                 ? preferred
                       .where(
                         (url) =>
-                            url == head.url || track.resolver.speed(url) > 0,
+                            url == headUrl || track.resolver.speed(url) > 0,
                       )
                       .toList()
                 : preferred;
-            if (proven.isEmpty) proven.add(head.url);
+            if (proven.isEmpty && headUrl != null) proven.add(headUrl);
+            if (proven.isEmpty && preferred.isNotEmpty) {
+              proven.add(preferred.first);
+            }
             // One 64 KiB audio piece per round trip capped audio near
             // 1 Mbit/s on high-latency routes. Pieces of at least 256 KiB,
             // larger on fast connections (up to 1 MiB), amortize it.
@@ -932,14 +1163,77 @@ class RipperRangeProxy {
 }
 
 class _Track {
-  _Track(this.resolver, this.isAudio);
+  _Track(this.resolver, this.isAudio, {this.indexRange});
   final bool isAudio;
   final RipperCdnResolver resolver;
+  final (int, int)? indexRange;
   int? total;
+  Uint8List? headBytes;
+  SegmentIndex? sidx;
+  bool sidxLoaded = false;
+  Future<SegmentIndex?>? sidxLoading;
+  final prefetches = <_PrefetchEntry>[];
   _Job? request;
   bool opened = false;
   // Nodes that refused the track since its last complete piece.
   final refusedBy = <String>{};
+}
+
+class _PrefetchEntry {
+  _PrefetchEntry({required this.start, required this.end});
+
+  final int start;
+  final int end;
+  final _completed = BytesBuilder(copy: false);
+  Uint8List? bytes;
+  _Feed? activeFeed;
+  _Job? job;
+  bool done = false;
+  Object? error;
+
+  void appendCompleted(Uint8List chunk) {
+    _completed.add(chunk);
+  }
+
+  void finish() {
+    bytes = _completed.takeBytes();
+    done = true;
+  }
+
+  int get availableLength {
+    if (done && bytes != null) return bytes!.length;
+    var total = _completed.length;
+    final feed = activeFeed;
+    if (feed != null) {
+      final inFlight = feed.furthestFrom(start + total);
+      if (inFlight > 0) total += inFlight;
+    }
+    return total;
+  }
+
+  Uint8List? sliceFrom(int fileStart, int length) {
+    if (length <= 0) return null;
+    final completedBytes = _completed.toBytes();
+    final out = BytesBuilder(copy: false);
+    final relStart = fileStart - start;
+    if (relStart < completedBytes.length) {
+      final takeEnd = min(completedBytes.length, relStart + length);
+      out.add(Uint8List.sublistView(completedBytes, relStart, takeEnd));
+    }
+    final needMore = length - out.length;
+    if (needMore > 0) {
+      final feed = activeFeed;
+      final feedPos = start + completedBytes.length > fileStart
+          ? start + completedBytes.length
+          : fileStart;
+      final tail = feed?.from(feedPos);
+      if (tail != null && tail.isNotEmpty) {
+        final take = min(needMore, tail.length);
+        out.add(take == tail.length ? tail : Uint8List.sublistView(tail, 0, take));
+      }
+    }
+    return out.length == 0 ? null : out.takeBytes();
+  }
 }
 
 class _Piece {
@@ -1033,6 +1327,18 @@ class _Feed {
 
   /// Completes when a replica receives more or the piece finishes.
   Future<void> get changed => (_waiter ??= Completer<void>()).future;
+
+  /// Number of contiguous bytes available starting at file offset [position]
+  /// on the furthest replica.
+  int furthestFrom(int position) {
+    final offset = position - start;
+    var most = offset;
+    for (final replica in _replicas) {
+      final length = replica.length;
+      if (length > most) most = length;
+    }
+    return most - offset;
+  }
 
   /// Bytes from file offset [position] on, if any have arrived.
   Uint8List? from(int position) {

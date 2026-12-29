@@ -36,12 +36,16 @@ mixin BlockConfigMixin {
 }
 
 mixin BlockMixin on GetxController {
+  static const _prebufferLeadMs = 10000;
+  static const _prebufferChainGapMs = 1000;
+
   int? _lastBlockPos;
   BlockConfigMixin get blockConfig;
   StreamSubscription<Duration>? _blockListener;
   StreamSubscription<Duration>? get blockListener => _blockListener;
   late final List<SegmentModel> _segmentList = <SegmentModel>[];
   late final RxList<Segment> segmentProgressList = <Segment>[].obs;
+  final Set<String> _prebufferedUuids = <String>{};
 
   Timer? _skipTimer;
   late final listKey = GlobalKey<AnimatedListState>();
@@ -92,6 +96,16 @@ mixin BlockMixin on GetxController {
     if (currentPos != _lastBlockPos) {
       _lastBlockPos = currentPos;
       final msPos = position.inMilliseconds;
+      for (final SegmentModel item in _segmentList) {
+        final shouldAutoSkip =
+            item.skipType == SkipType.alwaysSkip ||
+            (item.skipType == SkipType.skipOnce && !item.hasSkipped);
+        if (shouldAutoSkip &&
+            msPos >= item.segment.$1 - _prebufferLeadMs &&
+            msPos < item.segment.$1) {
+          _maybePrebuffer(item);
+        }
+      }
       for (SegmentModel item in _segmentList) {
         // if (kDebugMode) {
         //   debugPrint(
@@ -111,6 +125,7 @@ mixin BlockMixin on GetxController {
             case SkipType.skipManually:
               if (!item.hasSkipped) {
                 item.hasSkipped = true;
+                _maybePrebuffer(item);
                 onAddItem(item);
               }
               break;
@@ -222,6 +237,37 @@ mixin BlockMixin on GetxController {
   }
 
   Future<void>? onSeek(Duration duration);
+
+  /// Override to prebuffer media starting at [target] before skipping.
+  void onPrebuffer(Duration target) {}
+
+  int _resolveSkipTargetMs(SegmentModel item) {
+    var targetEnd = item.segment.$2;
+    final sorted = _segmentList.toList()..sort();
+    for (final next in sorted) {
+      if (next.segment.$2 <= targetEnd) continue;
+      final autoNext =
+          next.skipType == SkipType.alwaysSkip ||
+          (next.skipType == SkipType.skipOnce && !next.hasSkipped);
+      if (!autoNext) continue;
+      if (next.segment.$1 - targetEnd <= _prebufferChainGapMs) {
+        targetEnd = next.segment.$2;
+      } else {
+        break;
+      }
+    }
+    return targetEnd;
+  }
+
+  void _maybePrebuffer(SegmentModel item) {
+    if (isFileSource || !Pref.blockPrebuffer) return;
+    if (item.segment.$2 - item.segment.$1 <= 1000) return;
+    if (!_prebufferedUuids.add(item.uuid)) return;
+    final targetMs = _resolveSkipTargetMs(item);
+    if (targetMs > 0) {
+      onPrebuffer(Duration(milliseconds: targetMs));
+    }
+  }
 
   void _skipToast(SegmentModel item) {
     if (autoPlay && Pref.blockToast) {
@@ -446,6 +492,7 @@ mixin BlockMixin on GetxController {
   void resetBlock() {
     cancelBlockListener();
     _lastBlockPos = null;
+    _prebufferedUuids.clear();
     videoLabel?.value = '';
     _segmentList.clear();
     segmentProgressList.clear();

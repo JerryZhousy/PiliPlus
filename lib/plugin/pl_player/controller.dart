@@ -1188,12 +1188,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           proxy.close();
           return;
         }
-        video = proxy.register(dataSource.videoCandidates!);
+        video = proxy.register(
+          dataSource.videoCandidates!,
+          indexRange: dataSource.videoIndexRange,
+        );
         if (audioSource?.isNotEmpty == true &&
             dataSource.audioCandidates?.isNotEmpty == true) {
           audioSource = proxy.register(
             dataSource.audioCandidates!,
             isAudio: true,
+            indexRange: dataSource.audioIndexRange,
           );
         }
       } catch (_) {
@@ -1497,6 +1501,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _freezeTimer?.cancel();
     _freezeTimer = null;
     _freezeDetector.reset();
+  }
+
+  /// Prebuffers upcoming skip target bytes through the range proxy when the
+  /// target lies outside mpv's current forward buffer.
+  void prebufferAt(Duration target) {
+    if (!Pref.blockPrebuffer || isLive || isFileSource) return;
+    final proxy = _ripperProxy;
+    final player = _videoPlayerController;
+    if (proxy == null || player == null) return;
+    if (player.state.buffer >= target + const Duration(seconds: 1)) return;
+    proxy.prefetchTime(target);
   }
 
   /// 跳转至指定位置
