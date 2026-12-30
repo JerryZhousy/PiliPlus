@@ -18,6 +18,7 @@ class PlDanmaku extends StatefulWidget {
   final bool isFullScreen;
   final bool isFileSource;
   final void Function(int cid, List<DanmakuElem> elems)? onRawDanmaku;
+  final bool Function()? shouldDetectDanmaku;
 
   const PlDanmaku({
     super.key,
@@ -27,6 +28,7 @@ class PlDanmaku extends StatefulWidget {
     required this.isFullScreen,
     required this.isFileSource,
     this.onRawDanmaku,
+    this.shouldDetectDanmaku,
   });
 
   @override
@@ -43,8 +45,12 @@ class _PlDanmakuState extends State<PlDanmaku> {
   int latestAddedPosition = -1;
   int _lastDetectPrefetchSec = -1;
 
+  bool get _needDetectPrefetch =>
+      widget.onRawDanmaku != null &&
+      (widget.shouldDetectDanmaku?.call() ?? true);
+
   void _prefetchForDetectIfNeeded(int progressMs) {
-    if (widget.onRawDanmaku == null) return;
+    if (!_needDetectPrefetch) return;
     if (widget.isFileSource) {
       _plDanmakuController.initFileDmIfNeeded();
       return;
@@ -64,8 +70,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
       widget.isFileSource,
       onRawDanmaku: widget.onRawDanmaku,
     );
-    if (playerController.enableShowDanmaku.value ||
-        widget.onRawDanmaku != null) {
+    if (playerController.enableShowDanmaku.value || _needDetectPrefetch) {
       if (widget.isFileSource) {
         _plDanmakuController.initFileDmIfNeeded();
       } else {
@@ -96,8 +101,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
       latestAddedPosition = -1;
       _lastDetectPrefetchSec = -1;
       _plDanmakuController.reset(widget.cid);
-      if (playerController.enableShowDanmaku.value ||
-          widget.onRawDanmaku != null) {
+      if (playerController.enableShowDanmaku.value || _needDetectPrefetch) {
         if (widget.isFileSource) {
           _plDanmakuController.initFileDmIfNeeded();
         } else {

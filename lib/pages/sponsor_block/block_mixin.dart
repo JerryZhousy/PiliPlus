@@ -49,6 +49,17 @@ mixin BlockMixin on GetxController {
   late final List<SegmentModel> _segmentList = <SegmentModel>[];
   late final RxList<Segment> segmentProgressList = <Segment>[].obs;
   final Set<String> _prebufferedUuids = <String>{};
+  bool _hasCommunitySegments = false;
+  bool _sponsorBlockQueryResolved = false;
+
+  bool get hasCommunitySegments => _hasCommunitySegments;
+  bool get shouldRunDanmakuDetect =>
+      _sponsorBlockQueryResolved && !_hasCommunitySegments;
+
+  void markSponsorBlockResolved() {
+    _sponsorBlockQueryResolved = true;
+    onSponsorBlockQueryResolved();
+  }
 
   Timer? _skipTimer;
   late final listKey = GlobalKey<AnimatedListState>();
@@ -82,6 +93,7 @@ mixin BlockMixin on GetxController {
         }
       default:
     }
+    markSponsorBlockResolved();
   }
 
   Future<void> initSkip() async {
@@ -183,6 +195,9 @@ mixin BlockMixin on GetxController {
     if (isClosed) return;
 
     if (list.isNotEmpty) {
+      _hasCommunitySegments = true;
+      _segmentList.removeWhere((e) => e.isDanmakuDetected);
+      onResetBlock();
       try {
         final duration = list.first.videoDuration ?? timeLength;
         final addedCommunity = list
@@ -209,17 +224,6 @@ mixin BlockMixin on GetxController {
 
         // segmentList
         _segmentList.addAll(addedCommunity);
-        if (addedCommunity.isNotEmpty) {
-          _segmentList.removeWhere(
-            (e) =>
-                e.isDanmakuDetected &&
-                addedCommunity.any(
-                  (c) =>
-                      e.segment.$1 < c.segment.$2 &&
-                      e.segment.$2 > c.segment.$1,
-                ),
-          );
-        }
 
         // segmentProgressList
         _rebuildSegmentProgressList(duration);
@@ -233,17 +237,14 @@ mixin BlockMixin on GetxController {
     }
   }
 
-  /// Syncs locally detected danmaku ad candidates into [_segmentList] while
-  /// skipping any range that overlaps confirmed community segments.
+  /// Syncs locally detected danmaku ad candidates into [_segmentList] only
+  /// after SponsorBlock confirms the video has no community reports.
   void syncDanmakuSegments(
     List<DanmakuAdSegment> detected, {
     int? videoDurationMs,
   }) {
-    if (isClosed) return;
+    if (isClosed || !shouldRunDanmakuDetect) return;
 
-    final community = _segmentList
-        .where((e) => !e.isDanmakuDetected)
-        .toList(growable: false);
     final existingDanmaku = _segmentList
         .where((e) => e.isDanmakuDetected)
         .toList(growable: false);
@@ -256,24 +257,12 @@ mixin BlockMixin on GetxController {
       if (existing.hasSkipped ||
           listData.contains(existing) ||
           _prebufferedUuids.contains(existing.uuid)) {
-        final overlapsCommunity = community.any(
-          (c) =>
-              existing.segment.$1 < c.segment.$2 &&
-              existing.segment.$2 > c.segment.$1,
-        );
-        if (!overlapsCommunity) {
-          nextDanmaku.add(existing);
-          lockedExisting.add(existing);
-        }
+        nextDanmaku.add(existing);
+        lockedExisting.add(existing);
       }
     }
 
     for (final seg in detected) {
-      final overlapsCommunity = community.any(
-        (c) => seg.overlaps(c.segment.$1, c.segment.$2),
-      );
-      if (overlapsCommunity) continue;
-
       final overlapsLocked = lockedExisting.any(
         (e) => seg.overlaps(e.segment.$1, e.segment.$2),
       );
@@ -401,6 +390,9 @@ mixin BlockMixin on GetxController {
 
   /// Override to clear extra block state when [resetBlock] runs.
   void onResetBlock() {}
+
+  /// Override to run deferred checks once SponsorBlock query finishes.
+  void onSponsorBlockQueryResolved() {}
 
   Future<void> onSkip(SegmentModel item, {bool isSkip = true}) async {
     try {
@@ -625,6 +617,8 @@ mixin BlockMixin on GetxController {
     cancelBlockListener();
     _lastBlockPos = null;
     _prebufferedUuids.clear();
+    _hasCommunitySegments = false;
+    _sponsorBlockQueryResolved = false;
     onResetBlock();
     videoLabel?.value = '';
     _segmentList.clear();

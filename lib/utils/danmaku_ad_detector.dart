@@ -31,10 +31,15 @@ class DanmakuAdSegment {
 }
 
 class _AdCandidate {
-  const _AdCandidate({required this.appearMs, required this.targetMs});
+  const _AdCandidate({
+    required this.appearMs,
+    required this.targetMs,
+    required this.isStrong,
+  });
 
   final int appearMs;
   final int targetMs;
+  final bool isStrong;
 }
 
 class _AdCluster {
@@ -43,13 +48,15 @@ class _AdCluster {
       minAppearMs = first.appearMs,
       maxAppearMs = first.appearMs,
       minTargetMs = first.targetMs,
-      maxTargetMs = first.targetMs;
+      maxTargetMs = first.targetMs,
+      strongCount = first.isStrong ? 1 : 0;
 
   final List<_AdCandidate> members;
   int minAppearMs;
   int maxAppearMs;
   int minTargetMs;
   int maxTargetMs;
+  int strongCount;
 
   bool canAccept(
     _AdCandidate c, {
@@ -67,6 +74,7 @@ class _AdCluster {
 
   void add(_AdCandidate c) {
     members.add(c);
+    if (c.isStrong) strongCount++;
     if (c.appearMs < minAppearMs) minAppearMs = c.appearMs;
     if (c.appearMs > maxAppearMs) maxAppearMs = c.appearMs;
     if (c.targetMs < minTargetMs) minTargetMs = c.targetMs;
@@ -74,22 +82,65 @@ class _AdCluster {
   }
 }
 
-/// Detects likely sponsor/ad end-time clusters from raw danmaku text
-/// containing standalone 3-4 digit timestamps (e.g. `226` -> 2:26).
+/// Detects likely sponsor/ad end-time clusters conservatively from raw danmaku.
+///
+/// Matches either:
+/// - High-confidence markers (`m:ss`, `m分s秒`, or 3-4 digit timestamps paired
+///   with ad-skip context such as `我是226工程` / `空降226` / `226谢我`), needing
+///   at least [minStrongClusterSize] agreeing samples.
+/// - Pure standalone 3-4 digit numbers (excluding memes, repdigits, and round
+///   hundreds), needing at least [minWeakClusterSize] agreeing samples.
 class DanmakuAdDetector {
   DanmakuAdDetector({
-    this.minClusterSize = 2,
-    this.minDurationMs = 15 * 1000,
-    this.maxDurationMs = 240 * 1000,
-    this.maxAppearWindowMs = 30 * 1000,
-    this.maxTargetSpreadMs = 15 * 1000,
+    this.minStrongClusterSize = 2,
+    this.minWeakClusterSize = 4,
+    this.minDurationMs = 20 * 1000,
+    this.maxDurationMs = 180 * 1000,
+    this.maxAppearWindowMs = 20 * 1000,
+    this.maxTargetSpreadMs = 8 * 1000,
   });
 
-  static final RegExp _digitTimestampRegExp = RegExp(
-    r'(?<![\d.])(\d{3,4})(?![\d.])',
+  // Standard clock timestamps such as `2:26`, `02：26`, `2分26`, `2分26秒`.
+  static final RegExp _clockColonRegExp = RegExp(
+    r'(?<!\d)(\d{1,2})\s*[:：]\s*([0-5]\d)(?!\d)',
+  );
+  static final RegExp _clockChineseRegExp = RegExp(
+    r'(?<!\d)(\d{1,2})\s*分\s*([0-5]\d)(?:\s*秒)?(?!\d)',
   );
 
-  final int minClusterSize;
+  // Common unit suffixes that disqualify a number as a timestamp.
+  static const _unitLookahead =
+      r'(?!\s*(?:米|千米|公里|厘米|毫米|克|千克|公斤|吨|斤|两|块|元|角|毛|万|亿|千|百|倍|穿|伤|血|帧|度|级|层|号|年|月|日|岁|人|个|只|台|辆|发|颗|枚|把|件|条|张|次|遍|局|场|章|集|话|页|楼|区|服|w|W|k|K|m|M|mm|cm|km|kg|g|fps|FPS|ms|%|％))';
+
+  // High-confidence prefix/suffix contexts for compact 3-4 digit timestamps.
+  static final RegExp _prefixContextRegExp = RegExp(
+    '(?:我是|呼叫|感谢|谢谢你?|空降|跳转?|直达|快进|跳过|拉到|拖到|去|到|至|在|→|->|➡|›|》)\\s*(\\d{3,4})(?![\\d.])$_unitLookahead',
+  );
+  static final RegExp _suffixContextRegExp = RegExp(
+    '(?<![\\d.])(\\d{3,4})\\s*(?:工程|指挥部|谢我|不谢|谢|见|结束|恢复|正文|归来|起飞|出发|空降)',
+  );
+
+  // Standalone 3-4 digit message with optional light punctuation.
+  static final RegExp _bareDigitsRegExp = RegExp(
+    r'^\s*(\d{3,4})\s*[!！。.~～?？]*\s*$',
+  );
+
+  static const Set<int> _blockedBareNumbers = {
+    233,
+    250,
+    404,
+    520,
+    114,
+    514,
+    1314,
+    1919,
+    810,
+    2333,
+    1234,
+  };
+
+  final int minStrongClusterSize;
+  final int minWeakClusterSize;
   final int minDurationMs;
   final int maxDurationMs;
   final int maxAppearWindowMs;
@@ -107,6 +158,60 @@ class DanmakuAdDetector {
     final seconds = raw % 100;
     if (seconds >= 60) return null;
     return (minutes * 60 + seconds) * 1000;
+  }
+
+  static bool _isNoiseBareNumber(String digits) {
+    final raw = int.tryParse(digits);
+    if (raw == null) return true;
+    if (_blockedBareNumbers.contains(raw)) return true;
+    if (raw % 100 == 0) return true; // e.g. 100, 200, 300, 1000
+    final first = digits[0];
+    if (digits.split('').every((ch) => ch == first)) return true; // repdigits
+    return false;
+  }
+
+  static Map<int, bool> _extractTargets(String content) {
+    final targets = <int, bool>{};
+
+    void addStrong(int? ms) {
+      if (ms != null) targets[ms] = true;
+    }
+
+    for (final match in _clockColonRegExp.allMatches(content)) {
+      final min = int.tryParse(match.group(1)!);
+      final sec = int.tryParse(match.group(2)!);
+      if (min != null && sec != null && sec < 60) {
+        addStrong((min * 60 + sec) * 1000);
+      }
+    }
+    for (final match in _clockChineseRegExp.allMatches(content)) {
+      final min = int.tryParse(match.group(1)!);
+      final sec = int.tryParse(match.group(2)!);
+      if (min != null && sec != null && sec < 60) {
+        addStrong((min * 60 + sec) * 1000);
+      }
+    }
+    for (final match in _prefixContextRegExp.allMatches(content)) {
+      addStrong(parseTimestampMs(match.group(1)!));
+    }
+    for (final match in _suffixContextRegExp.allMatches(content)) {
+      addStrong(parseTimestampMs(match.group(1)!));
+    }
+
+    if (targets.isEmpty) {
+      final bareMatch = _bareDigitsRegExp.firstMatch(content);
+      if (bareMatch != null) {
+        final digits = bareMatch.group(1)!;
+        if (!_isNoiseBareNumber(digits)) {
+          final ms = parseTimestampMs(digits);
+          if (ms != null) {
+            targets[ms] = false;
+          }
+        }
+      }
+    }
+
+    return targets;
   }
 
   void reset() {
@@ -134,23 +239,23 @@ class DanmakuAdDetector {
       }
 
       if (sample.content.isEmpty) continue;
-      final matches = _digitTimestampRegExp.allMatches(sample.content);
-      if (matches.isEmpty) continue;
+      final targets = _extractTargets(sample.content);
+      if (targets.isEmpty) continue;
 
-      final uniqueTargets = <int>{};
-      for (final match in matches) {
-        final targetMs = parseTimestampMs(match.group(1)!);
-        if (targetMs == null) continue;
+      for (final entry in targets.entries) {
+        final targetMs = entry.key;
         if (targetMs <= sample.progressMs) continue;
         final deltaMs = targetMs - sample.progressMs;
         if (deltaMs < minDurationMs || deltaMs > maxDurationMs) continue;
         if (hasDuration && targetMs > videoDurationMs) continue;
-        if (uniqueTargets.add(targetMs)) {
-          _candidates.add(
-            _AdCandidate(appearMs: sample.progressMs, targetMs: targetMs),
-          );
-          added = true;
-        }
+        _candidates.add(
+          _AdCandidate(
+            appearMs: sample.progressMs,
+            targetMs: targetMs,
+            isStrong: entry.value,
+          ),
+        );
+        added = true;
       }
     }
 
@@ -158,7 +263,9 @@ class DanmakuAdDetector {
   }
 
   List<DanmakuAdSegment> detectSegments({int? videoDurationMs}) {
-    if (_candidates.length < minClusterSize) return const <DanmakuAdSegment>[];
+    if (_candidates.length < minStrongClusterSize) {
+      return const <DanmakuAdSegment>[];
+    }
 
     final sorted = _candidates.toList(growable: false)
       ..sort((a, b) {
@@ -198,7 +305,9 @@ class DanmakuAdDetector {
     final hasDuration = videoDurationMs != null && videoDurationMs > 0;
     final segments = <DanmakuAdSegment>[];
     for (final cluster in clusters) {
-      if (cluster.members.length < minClusterSize) continue;
+      final hasEnoughStrong = cluster.strongCount >= minStrongClusterSize;
+      final hasEnoughWeak = cluster.members.length >= minWeakClusterSize;
+      if (!hasEnoughStrong && !hasEnoughWeak) continue;
 
       final appearTimes = cluster.members.map((e) => e.appearMs).toList()
         ..sort();

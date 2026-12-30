@@ -856,6 +856,8 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                               videoDetailController.enableDanmakuAdDetect
                               ? videoDetailController.onRawDanmaku
                               : null,
+                          shouldDetectDanmaku: () =>
+                              !videoDetailController.hasCommunitySegments,
                         ),
                       ),
                     ),

@@ -304,6 +304,7 @@ class VideoDetailController extends GetxController
       if (entry.segments case final list? when list.isNotEmpty) {
         handleSBData(list);
       }
+      markSponsorBlockResolved();
     }
   }
 
@@ -556,10 +557,30 @@ class VideoDetailController extends GetxController
       blockConfig.enableSponsorBlock &&
       blockConfig.blockDanmakuDetect;
 
-  void onRawDanmaku(int dmCid, List<DanmakuElem> elems) {
-    if (isClosed || !enableDanmakuAdDetect || dmCid != cid.value) return;
+  int? get _validVideoDurationMs {
     final durationMs = timeLength ?? plPlayerController.durationInMilliseconds;
-    final validDurationMs = durationMs > 0 ? durationMs : null;
+    return durationMs > 0 ? durationMs : null;
+  }
+
+  void _runDanmakuDetectIfReady() {
+    if (isClosed || !enableDanmakuAdDetect || !shouldRunDanmakuDetect) return;
+    final validDurationMs = _validVideoDurationMs;
+    final detected = _danmakuAdDetector.detectSegments(
+      videoDurationMs: validDurationMs,
+    );
+    if (detected.isNotEmpty) {
+      syncDanmakuSegments(detected, videoDurationMs: validDurationMs);
+    }
+  }
+
+  void onRawDanmaku(int dmCid, List<DanmakuElem> elems) {
+    if (isClosed ||
+        !enableDanmakuAdDetect ||
+        dmCid != cid.value ||
+        hasCommunitySegments) {
+      return;
+    }
+    final validDurationMs = _validVideoDurationMs;
     final added = _danmakuAdDetector.addSamples(
       elems.map(
         (e) => DanmakuAdSample(
@@ -571,13 +592,11 @@ class VideoDetailController extends GetxController
       videoDurationMs: validDurationMs,
     );
     if (!added) return;
-    final detected = _danmakuAdDetector.detectSegments(
-      videoDurationMs: validDurationMs,
-    );
-    if (detected.isNotEmpty) {
-      syncDanmakuSegments(detected, videoDurationMs: validDurationMs);
-    }
+    _runDanmakuDetectIfReady();
   }
+
+  @override
+  void onSponsorBlockQueryResolved() => _runDanmakuDetectIfReady();
 
   @override
   void onResetBlock() => _danmakuAdDetector.reset();

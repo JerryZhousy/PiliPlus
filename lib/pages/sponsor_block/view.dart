@@ -287,7 +287,7 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
         onTap: update,
         title: Text('弹幕广告识别', style: titleStyle),
         subtitle: Text(
-          '从原始弹幕中识别聚集的三到四位结束时间戳，提前预缓冲并提示手动跳过；点击跳过后自动加入待提交列表',
+          '仅在空降助手暂无标注的视频中启用，从原始弹幕中保守识别结束时间戳，提前预缓冲并提示手动跳过；点击跳过后自动加入待提交列表',
           style: subTitleStyle,
         ),
         trailing: Transform.scale(
