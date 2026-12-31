@@ -900,6 +900,12 @@ abstract final class Pref {
   static double get bufferSize =>
       _setting.get(SettingBoxKey.bufferSize, defaultValue: 4.0);
 
+  /// 点播视频后向缓冲区大小（MB），用于短时间回退时免重新缓冲
+  static double get backBufferSize => _setting.get(
+    SettingBoxKey.backBufferSize,
+    defaultValue: PlatformUtils.isMobile ? 32.0 : 64.0,
+  );
+
   static double get bufferSec =>
       _setting.get(SettingBoxKey.bufferSec, defaultValue: 16.0);
 
@@ -914,12 +920,15 @@ abstract final class Pref {
   static Map<String, String> initBuffer([double playbackSpeed = 1.0]) {
     final bufSec = Pref.bufferSec * playbackSpeed;
     final bufSiz = (Pref.bufferSize * 0x100000).toStringAsFixed(0);
+    final backBufMb = Pref.backBufferSize;
+    final backBufSiz = ((backBufMb > 0 ? backBufMb : 0) * 0x100000)
+        .toStringAsFixed(0);
     return {
       'cache': 'yes',
       'cache-secs': bufSec.toStringAsFixed(3),
       'demuxer-hysteresis-secs': (bufSec / 1.5).toStringAsFixed(3),
       'demuxer-max-bytes': bufSiz,
-      'demuxer-max-back-bytes': bufSiz,
+      'demuxer-max-back-bytes': backBufSiz,
     };
   }
 

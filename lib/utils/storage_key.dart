@@ -21,6 +21,7 @@ abstract final class SettingBoxKey {
       enableHA = 'enableHA',
       audioOutput = 'audioOutput',
       bufferSize = 'bufferSize',
+      backBufferSize = 'backBufferSize',
       bufferSec = 'bufferSec',
       liveBufferSize = 'liveBufferSize',
       liveBufferSec = 'liveBufferSec',

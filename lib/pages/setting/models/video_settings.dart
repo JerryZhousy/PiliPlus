@@ -276,8 +276,15 @@ List<SettingsModel> get videoSettings => [
     title: '缓冲大小',
     leading: const Icon(Icons.storage_outlined),
     getSubtitle: () =>
-        '当前：${Pref.bufferSize}MB。点播视频的前向和后向缓冲区大小（此选项即mpv的--demuxer-max-bytes，--demuxer-max-back-bytes）。直播流请设置下方的直播缓冲大小',
+        '当前：${Pref.bufferSize}MB。点播视频的前向缓冲区大小（此选项即mpv的--demuxer-max-bytes）。直播流请设置下方的直播缓冲大小',
     onTap: _showBufferSizeDialog,
+  ),
+  NormalModel(
+    title: '后向缓冲大小',
+    leading: const Icon(Icons.history_outlined),
+    getSubtitle: () =>
+        '当前：${Pref.backBufferSize}MB。点播视频保留的已播缓冲大小，用于往回退时免重新缓冲（此选项即mpv的--demuxer-max-back-bytes），设为0可禁用',
+    onTap: _showBackBufferSizeDialog,
   ),
   NormalModel(
     title: '缓冲时长',
@@ -700,6 +707,16 @@ void _showBufferSizeDialog(BuildContext context, VoidCallback setState) =>
       key: SettingBoxKey.bufferSize,
       defVal: Pref.bufferSize,
       title: '缓冲大小',
+      suffix: 'MB',
+    );
+
+void _showBackBufferSizeDialog(BuildContext context, VoidCallback setState) =>
+    _showDecimalDialog(
+      context,
+      setState,
+      key: SettingBoxKey.backBufferSize,
+      defVal: Pref.backBufferSize,
+      title: '后向缓冲大小',
       suffix: 'MB',
     );
 
