@@ -640,6 +640,9 @@ class VideoDetailController extends GetxController
           child: GestureDetector(
             onHorizontalDragUpdate: (DragUpdateDetails details) {
               if (details.delta.dx < 0) {
+                if (item is SegmentModel && item.isDanmakuDetected) {
+                  onDismissDanmakuItem(item);
+                }
                 onRemoveItem(listData.indexOf(item), item);
               }
             },

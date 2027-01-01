@@ -49,12 +49,18 @@ mixin BlockMixin on GetxController {
   late final List<SegmentModel> _segmentList = <SegmentModel>[];
   late final RxList<Segment> segmentProgressList = <Segment>[].obs;
   final Set<String> _prebufferedUuids = <String>{};
+  final Set<String> _dismissedDanmakuUuids = <String>{};
   bool _hasCommunitySegments = false;
   bool _sponsorBlockQueryResolved = false;
+  int _initSkipEpoch = 0;
 
   bool get hasCommunitySegments => _hasCommunitySegments;
   bool get shouldRunDanmakuDetect =>
       _sponsorBlockQueryResolved && !_hasCommunitySegments;
+
+  void onDismissDanmakuItem(SegmentModel item) {
+    _dismissedDanmakuUuids.add(item.uuid);
+  }
 
   void markSponsorBlockResolved() {
     _sponsorBlockQueryResolved = true;
@@ -97,13 +103,24 @@ mixin BlockMixin on GetxController {
   }
 
   Future<void> initSkip() async {
-    if (isClosed) return;
-    if (_segmentList.isNotEmpty) {
-      _blockListener?.cancel();
-      await player?.stream.buffer.first;
-      if (isClosed) return;
-      _blockListener = player?.stream.position.listen(_onPosChanged);
+    if (isClosed || _segmentList.isEmpty) return;
+    final currentPlayer = player;
+    if (currentPlayer == null) return;
+
+    final epoch = ++_initSkipEpoch;
+    _blockListener?.cancel();
+    _blockListener = null;
+
+    if (currentPlayer.state.buffer == Duration.zero) {
+      await currentPlayer.stream.buffer.first;
+      if (isClosed || epoch != _initSkipEpoch || player != currentPlayer) {
+        return;
+      }
     }
+
+    _blockListener = currentPlayer.stream.position.listen(_onPosChanged);
+    _lastBlockPos = null;
+    _onPosChanged(currentPlayer.state.position);
   }
 
   void _onPosChanged(Duration position) {
@@ -126,13 +143,15 @@ mixin BlockMixin on GetxController {
         if (item.isDanmakuDetected) {
           if (msPos >= item.segment.$1 - _danmakuPopupLeadMs &&
               msPos < item.segment.$2) {
-            if (!item.hasSkipped) {
+            if (!_dismissedDanmakuUuids.contains(item.uuid) &&
+                !item.hasSkipped) {
               item.hasSkipped = true;
               _maybePrebuffer(item);
               onAddItem(item);
             }
           } else {
             item.hasSkipped = false;
+            _removeItemImmediately(item);
           }
           continue;
         }
@@ -197,6 +216,7 @@ mixin BlockMixin on GetxController {
     if (list.isNotEmpty) {
       _hasCommunitySegments = true;
       _segmentList.removeWhere((e) => e.isDanmakuDetected);
+      _removeAllDanmakuItems();
       onResetBlock();
       try {
         final duration = list.first.videoDuration ?? timeLength;
@@ -300,6 +320,36 @@ mixin BlockMixin on GetxController {
         _segmentList.isNotEmpty &&
         (autoPlay || preInitPlayer)) {
       initSkip();
+    } else if (_blockListener != null && player != null) {
+      _onPosChanged(player!.state.position);
+    }
+  }
+
+  static bool _isDanmakuItem(Object item) =>
+      item is SegmentModel && item.isDanmakuDetected;
+
+  bool _hasAutoDismissItems() => listData.any((e) => !_isDanmakuItem(e));
+
+  void _removeItemImmediately(Object item) {
+    final index = listData.indexOf(item);
+    if (index == -1) return;
+    try {
+      listData.removeAt(index);
+      if (!_hasAutoDismissItems()) {
+        _stopSkipTimer();
+      }
+      listKey.currentState?.removeItem(
+        index,
+        (context, animation) => buildItem(item, animation),
+      );
+    } catch (_) {}
+  }
+
+  void _removeAllDanmakuItems() {
+    for (var i = listData.length - 1; i >= 0; i--) {
+      final item = listData[i];
+      if (!_isDanmakuItem(item)) continue;
+      _removeItemImmediately(item);
     }
   }
 
@@ -307,25 +357,35 @@ mixin BlockMixin on GetxController {
     if (listData.contains(item)) return;
     listData.insert(0, item);
     listKey.currentState?.insertItem(0);
-    _skipTimer ??= Timer.periodic(const Duration(seconds: 4), (_) {
-      if (listData.isNotEmpty) {
-        onRemoveItem(listData.length - 1, listData.last);
-      }
-    });
+    if (!_isDanmakuItem(item)) {
+      _skipTimer ??= Timer.periodic(const Duration(seconds: 4), (_) {
+        for (var i = listData.length - 1; i >= 0; i--) {
+          final target = listData[i];
+          if (!_isDanmakuItem(target)) {
+            onRemoveItem(i, target);
+            return;
+          }
+        }
+        _stopSkipTimer();
+      });
+    }
   }
 
   void onRemoveItem(int index, Object item) {
+    if (index < 0 || index >= listData.length) return;
     EasyThrottle.throttle(
       'onRemoveItem',
       const Duration(milliseconds: 500),
       () {
         try {
-          listData.removeAt(index);
-          if (listData.isEmpty) {
+          final currentIndex = listData.indexOf(item);
+          if (currentIndex == -1) return;
+          listData.removeAt(currentIndex);
+          if (!_hasAutoDismissItems()) {
             _stopSkipTimer();
           }
           listKey.currentState?.removeItem(
-            index,
+            currentIndex,
             (context, animation) => buildItem(item, animation),
           );
         } catch (_) {}
@@ -399,6 +459,7 @@ mixin BlockMixin on GetxController {
       await onSeek(Duration(milliseconds: item.segment.$2));
       if (isSkip) {
         if (item.isDanmakuDetected) {
+          onDismissDanmakuItem(item);
           onDanmakuSegmentSkipped(item);
           _showBlockToast('已跳过弹幕识别片段，已加入待提交列表');
         } else {
@@ -614,9 +675,12 @@ mixin BlockMixin on GetxController {
   }
 
   void resetBlock() {
+    _initSkipEpoch++;
     cancelBlockListener();
     _lastBlockPos = null;
     _prebufferedUuids.clear();
+    _dismissedDanmakuUuids.clear();
+    _removeAllDanmakuItems();
     _hasCommunitySegments = false;
     _sponsorBlockQueryResolved = false;
     onResetBlock();
