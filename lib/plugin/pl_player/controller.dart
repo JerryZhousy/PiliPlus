@@ -55,6 +55,7 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
 import 'package:easy_debounce/easy_throttle.dart';
@@ -141,8 +142,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   late final RxBool continuePlayInBackground =
       Pref.continuePlayInBackground.obs;
-
-  bool _autoPlay = false;
 
   // 记录历史记录
   int? _aid;
@@ -566,6 +565,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _playOwner = playOwner;
   }
 
+  static void setPlayOwner(PlayOwner? playOwner) {
+    _playOwner = playOwner;
+  }
+
   static PlayOwner? _playOwner;
   static PlayOwner? get playOwner => _playOwner;
   static PlayCallback? _playCallBack;
@@ -745,7 +748,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       this.width = width;
       this.height = height;
       this.dataSource = dataSource;
-      _autoPlay = autoplay;
       _playUrlFetchedAt = isLive ? null : playUrlFetchedAt;
       _refreshPlayUrl = refreshPlayUrl;
       _playUrlRefused = false;
@@ -799,7 +801,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         triggerFullScreen(status: true);
       }
 
-      await _initializePlayer();
+      await _initializePlayer(autoplay);
       onInit?.call();
     } catch (err, stackTrace) {
       dataStatus.value = DataStatus.error;
@@ -1208,6 +1210,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         audioSource = dataSource.audioSource;
       }
     }
+
+    if (dataSource is NetworkSource &&
+        !isLive &&
+        VideoUtils.needsAkamaiBoundedRange(
+          video,
+          audioSource,
+          onlyAudio: onlyPlayAudio.value,
+        )) {
+      // Akamai 拒绝开放式 Range 请求，让 FFmpeg 以 4 MiB 有界分段拉流。
+      // 走 thread-ripper 代理时地址是本机，代理自己会分段。
+      extras['stream-lavf-o'] = 'request_size=4194304';
+    }
+
     if (audioSource case final audio? when (audio.isNotEmpty)) {
       if (onlyPlayAudio.value) {
         video = audio;
@@ -1265,7 +1280,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   // 开始播放
-  Future<void> _initializePlayer() async {
+  Future<void> _initializePlayer(bool autoplay) async {
     if (_instance == null) return;
     // 设置倍速
     if (_videoPlayerController != null) {
@@ -1277,8 +1292,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _initVideoFit();
 
     // 自动播放
-    if (_autoPlay) {
-      playIfExists();
+    if (autoplay) {
+      play();
     }
   }
 
