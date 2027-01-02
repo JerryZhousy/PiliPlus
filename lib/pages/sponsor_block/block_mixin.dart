@@ -151,7 +151,7 @@ mixin BlockMixin on GetxController {
             }
           } else {
             item.hasSkipped = false;
-            _removeItemImmediately(item);
+            removeItemImmediately(item);
           }
           continue;
         }
@@ -328,9 +328,11 @@ mixin BlockMixin on GetxController {
   static bool _isDanmakuItem(Object item) =>
       item is SegmentModel && item.isDanmakuDetected;
 
-  bool _hasAutoDismissItems() => listData.any((e) => !_isDanmakuItem(e));
+  bool isAutoDismissItem(Object item) => !_isDanmakuItem(item);
 
-  void _removeItemImmediately(Object item) {
+  bool _hasAutoDismissItems() => listData.any(isAutoDismissItem);
+
+  void removeItemImmediately(Object item) {
     final index = listData.indexOf(item);
     if (index == -1) return;
     try {
@@ -349,7 +351,7 @@ mixin BlockMixin on GetxController {
     for (var i = listData.length - 1; i >= 0; i--) {
       final item = listData[i];
       if (!_isDanmakuItem(item)) continue;
-      _removeItemImmediately(item);
+      removeItemImmediately(item);
     }
   }
 
@@ -357,11 +359,11 @@ mixin BlockMixin on GetxController {
     if (listData.contains(item)) return;
     listData.insert(0, item);
     listKey.currentState?.insertItem(0);
-    if (!_isDanmakuItem(item)) {
+    if (isAutoDismissItem(item)) {
       _skipTimer ??= Timer.periodic(const Duration(seconds: 4), (_) {
         for (var i = listData.length - 1; i >= 0; i--) {
           final target = listData[i];
-          if (!_isDanmakuItem(target)) {
+          if (isAutoDismissItem(target)) {
             onRemoveItem(i, target);
             return;
           }
@@ -404,6 +406,9 @@ mixin BlockMixin on GetxController {
   }
 
   Future<void>? onSeek(Duration duration);
+
+  /// Override to perform SponsorBlock skip seeks without recording undo state.
+  Future<void>? onSkipSeek(Duration duration) => onSeek(duration);
 
   /// Override to prebuffer media starting at [target] before skipping.
   void onPrebuffer(Duration target) {}
@@ -456,7 +461,7 @@ mixin BlockMixin on GetxController {
 
   Future<void> onSkip(SegmentModel item, {bool isSkip = true}) async {
     try {
-      await onSeek(Duration(milliseconds: item.segment.$2));
+      await onSkipSeek(Duration(milliseconds: item.segment.$2));
       if (isSkip) {
         if (item.isDanmakuDetected) {
           onDismissDanmakuItem(item);

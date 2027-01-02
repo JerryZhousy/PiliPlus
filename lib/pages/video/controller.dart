@@ -83,6 +83,16 @@ import 'package:media_kit/media_kit.dart' hide Subtitle;
 
 typedef SubtitleData = ({bool isData, String id});
 
+class SeekUndoItem {
+  const SeekUndoItem({
+    required this.from,
+    required this.to,
+  });
+
+  final Duration from;
+  final Duration to;
+}
+
 class VideoDetailController extends GetxController
     with GetTickerProviderStateMixin, BlockMixin {
   /// 路由传参
@@ -398,6 +408,7 @@ class VideoDetailController extends GetxController
           ? 1
           : 0,
     );
+    plPlayerController.addLargeSeekListener(_onLargeSeek);
   }
 
   Future<void> getMediaList({
@@ -549,7 +560,52 @@ class VideoDetailController extends GetxController
   @override
   Future<void> onSeek(Duration duration) => plPlayerController.seekTo(duration);
   @override
+  Future<void> onSkipSeek(Duration duration) =>
+      plPlayerController.seekTo(duration, recordUndo: false);
+  @override
   void onPrebuffer(Duration target) => plPlayerController.prebufferAt(target);
+
+  static const _seekUndoDisplayDuration = Duration(seconds: 6);
+  SeekUndoItem? _activeSeekUndo;
+  Timer? _seekUndoTimer;
+
+  @override
+  bool isAutoDismissItem(Object item) =>
+      item is! SeekUndoItem && super.isAutoDismissItem(item);
+
+  void _onLargeSeek(Duration from, Duration to) {
+    if (isClosed ||
+        !videoState.value ||
+        PlPlayerController.playOwner != playOwner ||
+        plPlayerController.cid != cid.value) {
+      return;
+    }
+    _clearSeekUndo();
+    final item = SeekUndoItem(from: from, to: to);
+    _activeSeekUndo = item;
+    onAddItem(item);
+    _seekUndoTimer = Timer(_seekUndoDisplayDuration, () {
+      dismissSeekUndo(item);
+    });
+  }
+
+  void dismissSeekUndo(SeekUndoItem item) {
+    if (identical(_activeSeekUndo, item)) {
+      _activeSeekUndo = null;
+      _seekUndoTimer?.cancel();
+      _seekUndoTimer = null;
+    }
+    removeItemImmediately(item);
+  }
+
+  void _clearSeekUndo() {
+    _seekUndoTimer?.cancel();
+    _seekUndoTimer = null;
+    if (_activeSeekUndo case final old?) {
+      _activeSeekUndo = null;
+      removeItemImmediately(old);
+    }
+  }
 
   final DanmakuAdDetector _danmakuAdDetector = DanmakuAdDetector();
 
@@ -642,8 +698,12 @@ class VideoDetailController extends GetxController
               if (details.delta.dx < 0) {
                 if (item is SegmentModel && item.isDanmakuDetected) {
                   onDismissDanmakuItem(item);
+                  onRemoveItem(listData.indexOf(item), item);
+                } else if (item is SeekUndoItem) {
+                  dismissSeekUndo(item);
+                } else {
+                  onRemoveItem(listData.indexOf(item), item);
                 }
-                onRemoveItem(listData.indexOf(item), item);
               }
             },
             child: SearchText(
@@ -653,11 +713,15 @@ class VideoDetailController extends GetxController
               textColor: theme.colorScheme.onSecondaryContainer,
               padding: const .symmetric(horizontal: 8, vertical: 4),
               fontSize: 14,
-              text: item is SegmentModel
-                  ? item.isDanmakuDetected
-                        ? '跳过: 弹幕 ${DurationUtils.formatDuration(item.segment.$1 / 1000)}→${DurationUtils.formatDuration(item.segment.$2 / 1000)}'
-                        : '跳过: ${item.segmentType.shortTitle}'
-                  : '上次看到第${(item as int) + 1}P，点击跳转',
+              text: switch (item) {
+                final SegmentModel seg when seg.isDanmakuDetected =>
+                  '跳过: 弹幕 ${DurationUtils.formatDuration(seg.segment.$1 / 1000)}→${DurationUtils.formatDuration(seg.segment.$2 / 1000)}',
+                final SegmentModel seg => '跳过: ${seg.segmentType.shortTitle}',
+                final SeekUndoItem undo =>
+                  '撤销跳转至 ${DurationUtils.formatDuration(undo.from.inSeconds)}',
+                final int partIndex => '上次看到第${partIndex + 1}P，点击跳转',
+                _ => '',
+              },
               onTap: (_) {
                 if (item is int) {
                   try {
@@ -672,6 +736,15 @@ class VideoDetailController extends GetxController
                 } else if (item is SegmentModel) {
                   onSkip(item);
                   onRemoveItem(listData.indexOf(item), item);
+                } else if (item is SeekUndoItem) {
+                  dismissSeekUndo(item);
+                  plPlayerController
+                    ..position.value = item.from.inSeconds
+                    ..seekTo(item.from, recordUndo: false);
+                  SmartDialog.showToast(
+                    '已返回至 ${DurationUtils.formatDuration(item.from.inSeconds)}',
+                    alignment: isFullScreen ? const Alignment(0, 0.7) : null,
+                  );
                 }
               },
             ),
@@ -1375,6 +1448,8 @@ class VideoDetailController extends GetxController
 
   @override
   void onClose() {
+    _clearSeekUndo();
+    plPlayerController.removeLargeSeekListener(_onLargeSeek);
     cid.close();
     if (isFileSource) {
       cacheLocalProgress();
@@ -1411,6 +1486,7 @@ class VideoDetailController extends GetxController
     vttSubtitles.clear();
 
     // sponsor block
+    _clearSeekUndo();
     if (blockConfig.enableBlock) {
       resetBlock();
     }

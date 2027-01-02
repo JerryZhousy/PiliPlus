@@ -78,6 +78,7 @@ import 'package:window_manager/window_manager.dart';
 
 typedef PlayCallback = Future<void>? Function();
 typedef PlayOwner = ({String tag, Type? type});
+typedef LargeSeekCallback = void Function(Duration from, Duration to);
 
 class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Player? _videoPlayerController;
@@ -1300,6 +1301,20 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   List<StreamSubscription>? _subscriptions;
   final Set<ValueChanged<Duration>> _positionListeners = {};
   final Set<ValueChanged<PlayerStatus>> _statusListeners = {};
+  final Set<LargeSeekCallback> _largeSeekListeners = {};
+
+  static const Duration largeSeekThreshold = Duration(seconds: 30);
+
+  static bool shouldOfferSeekUndo({
+    required Duration from,
+    required Duration to,
+    required Duration duration,
+  }) {
+    if (duration <= Duration.zero) return false;
+    final clampedFrom = from.clamp(Duration.zero, duration);
+    final clampedTo = to.clamp(Duration.zero, duration);
+    return (clampedTo - clampedFrom).abs() >= largeSeekThreshold;
+  }
 
   Timer? _wakeLockTimer;
 
@@ -1530,12 +1545,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   /// 跳转至指定位置
-  Future<void> seekTo(Duration position) async {
+  Future<void> seekTo(Duration position, {bool recordUndo = true}) async {
     if (_playerCount == 0) return;
     // A seek outside the buffer needs new requests. When paused, play() does.
     await _reviveRipperProxy();
     if (_playerCount == 0) return;
     if (playerStatus.isPlaying && _refreshPlayUrlIfStale(position)) return;
+
+    final player = _videoPlayerController;
+    final fromPos = player?.state.position;
+    final totalDuration =
+        (player != null && player.state.duration > Duration.zero)
+        ? player.state.duration
+        : Duration(milliseconds: durationInMilliseconds);
 
     _heartDuration = position.inSeconds;
 
@@ -1543,8 +1565,22 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _freezeDetector.reset();
     _ripperRestarting = true;
     try {
-      await _videoPlayerController?.seek(position);
+      await player?.seek(position);
       _updateIOSPip(position);
+      if (recordUndo &&
+          !isLive &&
+          fromPos != null &&
+          shouldOfferSeekUndo(
+            from: fromPos,
+            to: position,
+            duration: totalDuration,
+          )) {
+        final clampedFrom = fromPos.clamp(Duration.zero, totalDuration);
+        final clampedTo = position.clamp(Duration.zero, totalDuration);
+        for (final listener in List.of(_largeSeekListeners)) {
+          listener(clampedFrom, clampedTo);
+        }
+      }
     } catch (e) {
       if (kDebugMode) debugPrint('seek failed: $e');
     }
@@ -1589,7 +1625,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
     // repeat为true，将从头播放
     if (repeat) {
-      await seekTo(Duration.zero);
+      await seekTo(Duration.zero, recordUndo: false);
     }
 
     await _videoPlayerController?.play();
@@ -1944,6 +1980,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   void removeStatusLister(ValueChanged<PlayerStatus> listener) =>
       _statusListeners.remove(listener);
 
+  void addLargeSeekListener(LargeSeekCallback listener) {
+    _largeSeekListeners.add(listener);
+  }
+
+  void removeLargeSeekListener(LargeSeekCallback listener) =>
+      _largeSeekListeners.remove(listener);
+
   // 记录播放记录
   Future<void>? makeHeartBeat(
     int progress, {
@@ -2083,6 +2126,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     _removeListeners();
     _positionListeners.clear();
+    _largeSeekListeners.clear();
     _statusListeners.clear();
     _stopWakeLockTimer();
     WakelockPlus.disable();

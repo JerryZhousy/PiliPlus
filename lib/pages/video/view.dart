@@ -1224,29 +1224,27 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
 
         Obx(_buildManualPlay),
 
-        if (videoDetailController.plPlayerController.enableBlock ||
-            videoDetailController.continuePlayingPart)
-          Positioned(
-            left: 16,
-            top: 0,
-            bottom: 0,
-            width: MediaQuery.textScalerOf(context).scale(175),
-            child: PlayerMenuLayout(
-              isFullScreen: isFullScreen,
-              child: AnimatedList(
-                padding: EdgeInsets.zero,
-                key: videoDetailController.listKey,
-                reverse: true,
-                shrinkWrap: true,
-                initialItemCount: videoDetailController.listData.length,
-                itemBuilder: (context, index, animation) =>
-                    videoDetailController.buildItem(
-                      videoDetailController.listData[index],
-                      animation,
-                    ),
-              ),
+        Positioned(
+          left: 16,
+          top: 0,
+          bottom: 0,
+          width: MediaQuery.textScalerOf(context).scale(200),
+          child: PlayerMenuLayout(
+            isFullScreen: isFullScreen,
+            child: AnimatedList(
+              padding: EdgeInsets.zero,
+              key: videoDetailController.listKey,
+              reverse: true,
+              shrinkWrap: true,
+              initialItemCount: videoDetailController.listData.length,
+              itemBuilder: (context, index, animation) =>
+                  videoDetailController.buildItem(
+                    videoDetailController.listData[index],
+                    animation,
+                  ),
             ),
           ),
+        ),
         // Positioned(
         //   right: 16,
         //   bottom: 75,
